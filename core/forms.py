@@ -23,7 +23,7 @@ class BootstrapFormMixin:
                 base_class = "form-control"
             if base_class not in existing:
                 existing.append(base_class)
-            if self.is_bound and name in self.errors and "is-invalid" not in existing:
+            if self._errors is not None and name in self._errors and "is-invalid" not in existing:
                 existing.append("is-invalid")
             widget.attrs["class"] = " ".join(existing)
 

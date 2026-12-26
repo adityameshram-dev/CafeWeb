@@ -1466,6 +1466,10 @@ class Milestone7UITests(TestCase):
         self.assertEqual(format_price(Decimal("120.00")), "₹120")
         self.assertEqual(format_price("125.50"), "₹125.50")
         self.assertEqual(format_price(Decimal("0.00")), "₹0")
+        self.assertEqual(format_price("-5"), "-₹5")
+        self.assertEqual(format_price("-5.50"), "-₹5.50")
+        self.assertEqual(format_price("NaN"), "")
+        self.assertEqual(format_price("Infinity"), "")
         self.assertEqual(format_price(None), "")
         self.assertEqual(format_price("invalid"), "")
 
@@ -1546,6 +1550,12 @@ class Milestone7UITests(TestCase):
                         self.assertIn("form-select", classes)
                     else:
                         self.assertIn("form-control", classes)
+
+        # Instantiating a bound form must NOT trigger full_clean() prematurely
+        bound_cat = CategoryForm(data={"name": ""})
+        self.assertIsNone(bound_cat._errors)
+        self.assertFalse(bound_cat.is_valid())
+        self.assertIn("is-invalid", bound_cat.fields["name"].widget.attrs.get("class", "").split())
 
         # Bound form with errors gets is-invalid class
         invalid_form = ContactInquiryForm(data={"name": "", "email": "bad"})
