@@ -1,6 +1,7 @@
 from rest_framework import serializers
 
 from .models import CafeSettings
+from .validators import validate_map_embed_url
 
 
 class CafeSettingsSerializer(serializers.ModelSerializer):
@@ -22,6 +23,10 @@ class CafeSettingsSerializer(serializers.ModelSerializer):
             "updated_at",
         )
         read_only_fields = ("updated_at",)
+
+    def validate_map_embed_url(self, value):
+        validate_map_embed_url(value)
+        return value
 
     def validate(self, attrs):
         opening_time = attrs.get("opening_time", getattr(self.instance, "opening_time", None))

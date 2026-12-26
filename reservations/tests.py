@@ -1298,3 +1298,41 @@ class ReservationFilterAndConstraintTests(TestCase):
                     number_of_guests=0,
                 )
 
+
+class ThrottlingAPITests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="TH1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.client_api = APIClient()
+
+    def test_reservation_create_api_throttled_on_11th_request(self):
+        payload = {
+            "customer_name": "Throttle Guest",
+            "email": "throttle@example.com",
+            "phone": "not-a-phone",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+        }
+        for i in range(10):
+            resp = self.client_api.post("/api/reservations/", payload, format="json")
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
+        blocked = self.client_api.post("/api/reservations/", payload, format="json")
+        self.assertEqual(blocked.status_code, 429)
+
+    def test_reservation_cancel_api_throttled_on_16th_request(self):
+        payload = {"reference": "CAF-NOPE", "phone": "9876543210"}
+        for i in range(15):
+            resp = self.client_api.post("/api/reservations/cancel/", payload, format="json")
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
+        blocked = self.client_api.post("/api/reservations/cancel/", payload, format="json")
+        self.assertEqual(blocked.status_code, 429)
+

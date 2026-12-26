@@ -1226,3 +1226,199 @@ class CafeSettingsAPIAndConstraintTests(TestCase):
                 CafeSettings.objects.filter(pk=1).update(
                     cancellation_cutoff_hours=73,
                 )
+
+
+class Milestone6SecurityTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.cafe = CafeSettings.load()
+        self.cafe.name = "Security Test Cafe"
+        self.cafe.opening_time = "09:00"
+        self.cafe.closing_time = "22:00"
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="SEC1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.staff = User.objects.create_user(
+            username="secstaff", password="StrongPass!2026", is_staff=True
+        )
+
+    def test_html_reservation_rate_limited_on_11th_post_but_get_allowed(self):
+        payload = {
+            "customer_name": "Rate Guest",
+            "email": "rate@example.com",
+            "phone": "not-a-phone",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+        }
+        for i in range(10):
+            resp = self.client.post("/reservation/", payload)
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
+        blocked = self.client.post("/reservation/", payload)
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(self.client.get("/reservation/").status_code, 200)
+
+    def test_html_contact_rate_limited_on_11th_post_but_get_allowed(self):
+        payload = {
+            "name": "Spammer",
+            "email": "bad-email",
+            "phone": "",
+            "subject": "Hi",
+            "message": "Hello",
+        }
+        for i in range(10):
+            resp = self.client.post("/contact/", payload)
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
+        blocked = self.client.post("/contact/", payload)
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(self.client.get("/contact/").status_code, 200)
+
+    def test_html_booking_lookup_and_cancel_rate_limited(self):
+        for i in range(30):
+            resp = self.client.post("/booking-status/", {"reference": "NOPE", "phone": "000"})
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on lookup {i + 1}")
+        self.assertEqual(
+            self.client.post("/booking-status/", {"reference": "NOPE", "phone": "000"}).status_code,
+            429,
+        )
+        self.assertEqual(self.client.get("/booking-status/").status_code, 200)
+
+        for i in range(15):
+            resp = self.client.post(
+                "/booking-status/cancel/", {"reference": "NOPE", "phone": "000"}
+            )
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on cancel {i + 1}")
+        self.assertEqual(
+            self.client.post(
+                "/booking-status/cancel/", {"reference": "NOPE", "phone": "000"}
+            ).status_code,
+            429,
+        )
+
+    def test_dashboard_login_rate_limited_on_11th_post_but_get_allowed(self):
+        payload = {"username": "secstaff", "password": "wrong-password"}
+        for i in range(10):
+            resp = self.client.post("/dashboard/login/", payload)
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on login {i + 1}")
+        blocked = self.client.post("/dashboard/login/", payload)
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(self.client.get("/dashboard/login/").status_code, 200)
+
+    def test_map_embed_url_validator_allowlist(self):
+        from django.core.exceptions import ValidationError
+        from core.validators import is_safe_map_embed_url, validate_map_embed_url
+
+        valid_urls = [
+            "https://www.google.com/maps/embed?pb=abc",
+            "https://www.openstreetmap.org/export/embed.html?bbox=1,2,3,4",
+            "https://maps.google.com/maps?q=cafe&output=embed",
+        ]
+        for url in valid_urls:
+            with self.subTest(valid_url=url):
+                validate_map_embed_url(url)
+                self.assertTrue(is_safe_map_embed_url(url))
+
+        validate_map_embed_url("")
+        self.assertFalse(is_safe_map_embed_url(""))
+
+        invalid_urls = [
+            "http://www.google.com/maps/embed?pb=1",
+            "javascript:alert(1)",
+            "https://evil.com/maps/embed",
+            "https://www.google.com.evil.com/maps/embed",
+            "https://www.google.com/search?q=cafe",
+            "https://user:pass@www.google.com/maps/embed",
+            "https://@www.google.com/maps/embed",
+            "<script>alert(1)</script>",
+            "https://www.google.com/maps/embed-evil",
+            "https://www.openstreetmap.org/export/embed.html.evil",
+        ]
+        for url in invalid_urls:
+            with self.subTest(invalid_url=url):
+                with self.assertRaises(ValidationError):
+                    validate_map_embed_url(url)
+                self.assertFalse(is_safe_map_embed_url(url))
+
+    def test_map_embed_url_enforced_in_model_form_and_serializer(self):
+        from django.core.exceptions import ValidationError
+        from core.forms import CafeSettingsForm
+        from core.serializers import CafeSettingsSerializer
+
+        bad_url = "https://evil.com/maps/embed"
+        self.cafe.map_embed_url = bad_url
+        with self.assertRaises(ValidationError):
+            self.cafe.full_clean()
+
+        form = CafeSettingsForm(
+            instance=CafeSettings.load(),
+            data={
+                "name": "Cafe",
+                "opening_time": "09:00",
+                "closing_time": "22:00",
+                "reservation_duration_minutes": 90,
+                "cancellation_cutoff_hours": 2,
+                "map_embed_url": bad_url,
+            },
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("map_embed_url", form.errors)
+
+        serializer = CafeSettingsSerializer(
+            instance=CafeSettings.load(),
+            data={"map_embed_url": bad_url},
+            partial=True,
+        )
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("map_embed_url", serializer.errors)
+
+    def test_contact_page_renders_safe_iframe_and_hides_unsafe_db_url(self):
+        safe_url = "https://www.google.com/maps/embed?pb=abc"
+        CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        resp = self.client.get("/contact/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "<iframe")
+        self.assertContains(resp, f'src="{safe_url}"')
+        self.assertContains(resp, 'sandbox="allow-scripts allow-same-origin"')
+        self.assertContains(resp, 'loading="lazy"')
+        self.assertContains(resp, 'referrerpolicy="no-referrer-when-downgrade"')
+        self.assertContains(resp, 'rel="noopener noreferrer"')
+
+        CafeSettings.objects.filter(pk=1).update(map_embed_url="https://evil.com/maps/embed")
+        resp_bad = self.client.get("/contact/")
+        self.assertEqual(resp_bad.status_code, 200)
+        self.assertNotContains(resp_bad, "<iframe")
+        self.assertNotContains(resp_bad, "https://evil.com/maps/embed")
+
+    def test_templates_include_bootstrap_sri_and_noopener_noreferrer(self):
+        import re
+        from pathlib import Path
+
+        from django.conf import settings
+
+        templates_dir = Path(settings.BASE_DIR) / "templates"
+        for rel_path in ("base.html", "dashboard/base.html", "dashboard/login.html"):
+            with self.subTest(template=rel_path):
+                content = (templates_dir / rel_path).read_text(encoding="utf-8")
+                self.assertIn('integrity="sha384-', content)
+                self.assertIn('crossorigin="anonymous"', content)
+                if rel_path != "dashboard/login.html":
+                    # Both CSS link and JS script must carry SRI hashes
+                    self.assertGreaterEqual(content.count('integrity="sha384-'), 2)
+
+        # Every target="_blank" link in rendered public & dashboard pages has rel="noopener noreferrer"
+        self.client.force_login(self.staff)
+        CafeSettings.objects.filter(pk=1).update(
+            map_embed_url="https://www.google.com/maps/embed?pb=abc"
+        )
+        for url in ("/", "/contact/", "/dashboard/"):
+            with self.subTest(url=url):
+                html = self.client.get(url).content.decode("utf-8")
+                for tag in re.findall(r'<a\b[^>]*target="_blank"[^>]*>', html):
+                    self.assertIn('rel="noopener noreferrer"', tag)
+
+    def test_silenced_system_checks_not_set(self):
+        from django.conf import settings
+
+        self.assertFalse(getattr(settings, "SILENCED_SYSTEM_CHECKS", []))

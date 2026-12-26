@@ -1,7 +1,8 @@
-from django.contrib.auth.views import LoginView, LogoutView
+from django.contrib.auth.views import LogoutView
 from django.urls import path
 
 from .views import (
+    ThrottledLoginView,
     about,
     announcements,
     booking_cancel,
@@ -33,7 +34,7 @@ urlpatterns = [
     path("booking-status/", booking_status, name="booking_status"),
     path("booking-status/cancel/", booking_cancel, name="booking_cancel"),
     path("contact/", contact, name="contact"),
-    path("dashboard/login/", LoginView.as_view(template_name="dashboard/login.html"), name="dashboard_login"),
+    path("dashboard/login/", ThrottledLoginView.as_view(), name="dashboard_login"),
     path("dashboard/logout/", LogoutView.as_view(), name="dashboard_logout"),
     path("dashboard/", dashboard, name="dashboard"),
     path("dashboard/categories/", dashboard_categories, name="dashboard_categories"),

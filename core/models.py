@@ -2,7 +2,7 @@ from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
 from django.core.validators import FileExtensionValidator
-from .validators import validate_image_size
+from .validators import is_safe_map_embed_url, validate_image_size, validate_map_embed_url
 
 
 class CafeSettings(models.Model):
@@ -21,7 +21,7 @@ class CafeSettings(models.Model):
         blank=True,
         validators=[FileExtensionValidator(["jpg", "jpeg", "png", "webp"]), validate_image_size],
     )
-    map_embed_url = models.URLField(blank=True)
+    map_embed_url = models.URLField(blank=True, validators=[validate_map_embed_url])
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -60,6 +60,10 @@ class CafeSettings(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
+
+    @property
+    def safe_map_embed_url(self) -> str:
+        return self.map_embed_url if is_safe_map_embed_url(self.map_embed_url) else ""
 
     @classmethod
     def load(cls):

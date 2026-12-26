@@ -1,7 +1,7 @@
 from django import forms
 
 from .models import CafeSettings, ContactInquiry
-from .validators import normalize_phone
+from .validators import normalize_phone, validate_map_embed_url
 from menu.models import Category, MenuItem
 from offers.models import Offer
 from announcements.models import Announcement
@@ -17,6 +17,11 @@ class CafeSettingsForm(forms.ModelForm):
             "reservation_duration_minutes", "cancellation_cutoff_hours",
             "logo", "map_embed_url",
         )
+
+    def clean_map_embed_url(self):
+        url = (self.cleaned_data.get("map_embed_url") or "").strip()
+        validate_map_embed_url(url)
+        return url
 
 
 class CategoryForm(forms.ModelForm):

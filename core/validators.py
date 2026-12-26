@@ -1,9 +1,21 @@
+from urllib.parse import urlsplit
+
+from django.conf import settings
 from django.core.exceptions import ValidationError
 
 
 MAX_UPLOAD_SIZE = 5 * 1024 * 1024
 _PHONE_FORMATTING_CHARS = str.maketrans("", "", " -().")
 _PHONE_ERROR = "Enter a valid phone number (10 to 15 digits)."
+ALLOWED_MAP_EMBED_HOSTS = (
+    "www.google.com",
+    "maps.google.com",
+    "www.openstreetmap.org",
+)
+_MAP_EMBED_ERROR = (
+    "Map embed URL must be a valid HTTPS embed link from an approved provider "
+    "(Google Maps or OpenStreetMap)."
+)
 
 
 def validate_image_size(file):
@@ -51,3 +63,48 @@ def normalize_phone(raw: str) -> str:
 
 def validate_phone(value: str) -> None:
     normalize_phone(value)
+
+
+def _has_allowed_map_embed_path(host: str, path: str) -> bool:
+    if host == "www.google.com":
+        return path == "/maps/embed" or path.startswith("/maps/embed/")
+    if host == "maps.google.com":
+        return path == "/maps" or path.startswith("/maps/")
+    if host == "www.openstreetmap.org":
+        return path == "/export/embed.html"
+    return True
+
+
+def validate_map_embed_url(url: str) -> None:
+    if not url:
+        return
+    if not isinstance(url, str):
+        raise ValidationError(_MAP_EMBED_ERROR)
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
+        raise ValidationError(_MAP_EMBED_ERROR) from exc
+
+    if (parsed.scheme or "").lower() != "https":
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if parsed.username is not None or parsed.password is not None:
+        raise ValidationError(_MAP_EMBED_ERROR)
+
+    allowed_hosts = {
+        h.lower() for h in getattr(settings, "ALLOWED_MAP_EMBED_HOSTS", ALLOWED_MAP_EMBED_HOSTS)
+    }
+    host = (parsed.hostname or "").lower()
+    if host not in allowed_hosts:
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if not _has_allowed_map_embed_path(host, parsed.path):
+        raise ValidationError(_MAP_EMBED_ERROR)
+
+
+def is_safe_map_embed_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        validate_map_embed_url(url)
+    except ValidationError:
+        return False
+    return True

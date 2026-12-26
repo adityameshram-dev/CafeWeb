@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib import messages
-from django.contrib.auth.views import redirect_to_login
+from django.contrib.auth.views import LoginView, redirect_to_login
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import ProtectedError, Q
@@ -14,6 +14,7 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.decorators import method_decorator
 from django.views.decorators.http import require_POST
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
@@ -21,6 +22,7 @@ from rest_framework.views import APIView
 
 from .models import CafeSettings, ContactInquiry
 from .serializers import CafeSettingsSerializer
+from .throttling import rate_limit_post
 from .forms import (
     AnnouncementForm,
     CafeSettingsForm,
@@ -161,6 +163,7 @@ def announcements(request):
     return render(request, "customer/announcements.html", context)
 
 
+@rate_limit_post("html_contact", 10, 3600)
 def contact(request):
     if request.method == "POST":
         form = ContactInquiryForm(request.POST)
@@ -177,6 +180,7 @@ def contact(request):
     return render(request, "customer/contact.html", {**cafe_context(), "form": form})
 
 
+@rate_limit_post("html_reservation_create", 10, 3600)
 def reservation(request):
     context = cafe_context()
     if request.method == "POST":
@@ -249,6 +253,7 @@ def _booking_status_context(reservation_obj, reference="", phone=""):
     }
 
 
+@rate_limit_post("html_booking_lookup", 30, 3600)
 def booking_status(request):
     reservation_obj = None
     reference = ""
@@ -267,6 +272,7 @@ def booking_status(request):
 
 
 @require_POST
+@rate_limit_post("html_booking_cancel", 15, 3600)
 def booking_cancel(request):
     reference = request.POST.get("reference", "")
     phone = request.POST.get("phone", "")
@@ -292,6 +298,11 @@ def booking_cancel(request):
         "customer/booking_status.html",
         _booking_status_context(reservation_obj, reference=reference, phone=phone),
     )
+
+
+@method_decorator(rate_limit_post("dashboard_login", 10, 900), name="dispatch")
+class ThrottledLoginView(LoginView):
+    template_name = "dashboard/login.html"
 
 
 @staff_only
