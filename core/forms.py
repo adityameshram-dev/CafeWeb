@@ -1,6 +1,6 @@
 from django import forms
 
-from .models import CafeSettings
+from .models import CafeSettings, ContactInquiry
 from .validators import normalize_phone
 from menu.models import Category, MenuItem
 from offers.models import Offer
@@ -55,6 +55,12 @@ class CafeTableForm(forms.ModelForm):
 
 
 class ReservationCreateForm(forms.ModelForm):
+    idempotency_key = forms.CharField(
+        max_length=64,
+        required=False,
+        widget=forms.HiddenInput,
+    )
+
     class Meta:
         model = Reservation
         fields = ("customer_name", "email", "phone", "booking_date", "booking_time", "number_of_guests", "special_requests")
@@ -65,3 +71,18 @@ class ReservationCreateForm(forms.ModelForm):
 
     def clean_phone(self):
         return normalize_phone(self.cleaned_data["phone"])
+
+
+class ContactInquiryForm(forms.ModelForm):
+    class Meta:
+        model = ContactInquiry
+        fields = ("name", "email", "phone", "subject", "message")
+        widgets = {
+            "message": forms.Textarea(attrs={"rows": 5}),
+        }
+
+    def clean_phone(self):
+        phone = (self.cleaned_data.get("phone") or "").strip()
+        if not phone:
+            return ""
+        return normalize_phone(phone)

@@ -5,6 +5,7 @@ from .views import (
     AdminReservationViewSet,
     AdminTableViewSet,
     AvailabilityAPIView,
+    ReservationCancelAPIView,
     ReservationCreateAPIView,
 )
 
@@ -14,5 +15,6 @@ router.register("admin/reservations", AdminReservationViewSet, basename="admin-r
 
 urlpatterns = [
     path("availability/", AvailabilityAPIView.as_view()),
+    path("cancel/", ReservationCancelAPIView.as_view(), name="api-reservation-cancel"),
     path("", ReservationCreateAPIView.as_view()),
 ] + router.urls

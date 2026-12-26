@@ -1,1 +1,40 @@
-{% extends "base.html" %}{% block content %}<main class="container py-5"><h1>Contact Us</h1><div class="card p-4 col-lg-6"><p><strong>Address:</strong> {{ cafe.address|default:"Not configured" }}</p><p><strong>Phone:</strong> {{ cafe.phone|default:"Not configured" }}</p><p><strong>Email:</strong> {{ cafe.email|default:"Not configured" }}</p><p><strong>Hours:</strong> {{ cafe.opening_time }} – {{ cafe.closing_time }}</p>{% if cafe.map_embed_url %}<a class="btn btn-coffee" href="{{ cafe.map_embed_url }}" target="_blank">Open map</a>{% endif %}</div></main>{% endblock %}
+{% extends "base.html" %}
+{% block content %}
+<main class="container py-5">
+  <h1 class="mb-4">Contact Us</h1>
+  <div class="row g-4">
+    <div class="col-lg-5">
+      <div class="card p-4">
+        <p><strong>Address:</strong> {{ cafe.address|default:"Not configured" }}</p>
+        <p><strong>Phone:</strong> {{ cafe.phone|default:"Not configured" }}</p>
+        <p><strong>Email:</strong> {{ cafe.email|default:"Not configured" }}</p>
+        <p><strong>Hours:</strong> {{ cafe.opening_time|time:"H:i" }} &ndash; {{ cafe.closing_time|time:"H:i" }}</p>
+        {% if cafe.map_embed_url %}
+        <a class="btn btn-coffee" href="{{ cafe.map_embed_url }}" target="_blank" rel="noopener noreferrer">Open map</a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="col-lg-7">
+      <div class="card p-4">
+        <h3 class="mb-3">Send us a message</h3>
+        {% if form.non_field_errors %}
+        <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+        {% endif %}
+        <form method="post">
+          {% csrf_token %}
+          {% for field in form %}
+          <div class="mb-3">
+            <label class="form-label" for="{{ field.id_for_label }}">{{ field.label }}</label>
+            {{ field }}
+            {% if field.errors %}
+            <div class="text-danger small mt-1">{{ field.errors }}</div>
+            {% endif %}
+          </div>
+          {% endfor %}
+          <button class="btn btn-coffee" type="submit">Send inquiry</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</main>
+{% endblock %}

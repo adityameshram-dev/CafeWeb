@@ -12,6 +12,7 @@ from .models import CafeTable, Reservation
 from .serializers import CafeTableSerializer, ReservationCreateSerializer, ReservationSerializer
 from .services import (
     ReservationError,
+    cancel_reservation_by_customer,
     create_reservation,
     find_available_tables,
     update_reservation,
@@ -83,6 +84,32 @@ class ReservationCreateAPIView(APIView):
         return Response(
             ReservationSerializer(reservation).data,
             status=201 if created else 200,
+        )
+
+
+class ReservationCancelAPIView(APIView):
+    permission_classes = (AllowAny,)
+
+    def post(self, request):
+        raw_reference = request.data.get("reference")
+        raw_phone = request.data.get("phone")
+        reference = raw_reference.strip() if isinstance(raw_reference, str) else ""
+        phone = raw_phone.strip() if isinstance(raw_phone, str) else ""
+        if not reference or not phone:
+            return Response(
+                {"detail": "Provide both booking reference and phone number."},
+                status=400,
+            )
+        try:
+            reservation, changed = cancel_reservation_by_customer(reference, phone)
+        except ReservationError as exc:
+            return _error_response(exc)
+        return Response(
+            {
+                "reservation": ReservationSerializer(reservation).data,
+                "cancelled": changed,
+            },
+            status=200,
         )
 
 

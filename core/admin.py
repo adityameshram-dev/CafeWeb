@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import CafeSettings
+from .models import CafeSettings, ContactInquiry
 
 
 @admin.register(CafeSettings)
@@ -12,3 +12,11 @@ class CafeSettingsAdmin(admin.ModelAdmin):
         ("Reservations", {"fields": ("reservation_duration_minutes",)}),
     )
     readonly_fields = ("updated_at",)
+
+
+@admin.register(ContactInquiry)
+class ContactInquiryAdmin(admin.ModelAdmin):
+    list_display = ("subject", "name", "email", "phone", "is_resolved", "created_at")
+    list_filter = ("is_resolved", "created_at")
+    search_fields = ("name", "email", "phone", "subject", "message")
+    readonly_fields = ("created_at", "updated_at")

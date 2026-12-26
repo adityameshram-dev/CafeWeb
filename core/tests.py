@@ -613,3 +613,344 @@ class Milestone3DashboardTests(TestCase):
         self.assertEqual(post_resp.status_code, 302)
         self.assertIn("page=2", post_resp["Location"])
         self.assertIn("status=pending", post_resp["Location"])
+
+
+class Milestone4CustomerTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = "09:00"
+        self.cafe.closing_time = "22:00"
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.cancellation_cutoff_hours = 2
+        self.cafe.is_open = True
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="C1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.staff_user = User.objects.create_user(
+            username="m4staff", password="StrongPass!2026", is_staff=True
+        )
+
+    def _extract_idempotency_key(self, response):
+        import re
+
+        html = response.content.decode("utf-8")
+        match = re.search(
+            r'name=["\']idempotency_key["\'][^>]*value=["\']([^"\']+)["\']',
+            html,
+        )
+        if not match:
+            match = re.search(
+                r'value=["\']([^"\']+)["\'][^>]*name=["\']idempotency_key["\']',
+                html,
+            )
+        self.assertIsNotNone(match, "Expected hidden idempotency_key input with value.")
+        return match.group(1)
+
+    def test_reservation_get_emits_idempotency_key_and_static_js(self):
+        resp = self.client.get("/reservation/")
+        self.assertEqual(resp.status_code, 200)
+        key1 = self._extract_idempotency_key(resp)
+        self.assertRegex(key1, r"^[0-9a-f]{32}$")
+        self.assertContains(resp, 'type="hidden"')
+        self.assertContains(resp, "js/reservation.js")
+        self.assertContains(resp, 'id="availability-status"')
+
+        resp2 = self.client.get("/reservation/")
+        key2 = self._extract_idempotency_key(resp2)
+        self.assertNotEqual(key1, key2)
+
+    def test_reservation_post_prg_confirmation_and_refresh(self):
+        get_resp = self.client.get("/reservation/")
+        idem_key = self._extract_idempotency_key(get_resp)
+
+        post_resp = self.client.post(
+            "/reservation/",
+            {
+                "customer_name": "PRG Guest",
+                "email": "prg@example.com",
+                "phone": "9876543210",
+                "booking_date": self.tomorrow.isoformat(),
+                "booking_time": "12:00",
+                "number_of_guests": 2,
+                "special_requests": "Corner table",
+                "idempotency_key": idem_key,
+            },
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertEqual(post_resp["Location"], "/reservation/?submitted=1")
+        self.assertEqual(Reservation.objects.count(), 1)
+        res = Reservation.objects.get()
+
+        # First GET after redirect shows confirmation card without resubmittable form
+        confirm_resp = self.client.get(post_resp["Location"])
+        self.assertEqual(confirm_resp.status_code, 200)
+        self.assertContains(confirm_resp, res.booking_reference)
+        self.assertContains(confirm_resp, "PRG Guest")
+        self.assertContains(confirm_resp, "C1")
+        self.assertContains(confirm_resp, "12:00")
+        self.assertContains(confirm_resp, "13:30")
+        self.assertContains(confirm_resp, "Pending")
+        self.assertNotContains(confirm_resp, 'id="id_customer_name"')
+        self.assertContains(confirm_resp, "Check Booking Status")
+        self.assertContains(confirm_resp, "Book Another Table")
+
+        # Refreshing ?submitted=1 keeps showing confirmation card
+        refresh_resp = self.client.get("/reservation/?submitted=1")
+        self.assertEqual(refresh_resp.status_code, 200)
+        self.assertContains(refresh_resp, res.booking_reference)
+        self.assertNotContains(refresh_resp, 'id="id_customer_name"')
+
+    def test_reservation_duplicate_idempotency_key_creates_only_one(self):
+        idem_key = "a" * 32
+        payload = {
+            "customer_name": "Double Click",
+            "email": "dbl@example.com",
+            "phone": "9876543210",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "14:00",
+            "number_of_guests": 2,
+            "special_requests": "",
+            "idempotency_key": idem_key,
+        }
+        r1 = self.client.post("/reservation/", payload)
+        r2 = self.client.post("/reservation/", payload)
+        self.assertEqual(r1.status_code, 302)
+        self.assertEqual(r2.status_code, 302)
+        self.assertEqual(r1["Location"], "/reservation/?submitted=1")
+        self.assertEqual(r2["Location"], "/reservation/?submitted=1")
+        self.assertEqual(Reservation.objects.count(), 1)
+
+    def test_booking_status_card_shows_details_and_cancel_button(self):
+        from datetime import time
+
+        res = Reservation.objects.create(
+            table=self.table,
+            customer_name="Status Guest",
+            email="status@example.com",
+            phone="+919876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            end_time=time(19, 30),
+            number_of_guests=3,
+            special_requests="High chair please",
+            status=Reservation.Status.CONFIRMED,
+        )
+        resp = self.client.post(
+            "/booking-status/",
+            {"reference": res.booking_reference, "phone": "98765 43210"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, res.booking_reference)
+        self.assertContains(resp, "Status Guest")
+        self.assertContains(resp, "19:30")
+        self.assertContains(resp, "High chair please")
+        self.assertContains(resp, "/booking-status/cancel/")
+        self.assertContains(resp, "Cancel Reservation")
+
+    def test_booking_cancel_eligible_past_cutoff_and_wrong_phone(self):
+        from datetime import datetime, time
+        from unittest.mock import patch
+
+        res = Reservation.objects.create(
+            table=self.table,
+            customer_name="Cancel Guest",
+            email="cancel@example.com",
+            phone="+919876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            end_time=time(19, 30),
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+
+        # Wrong phone rejected
+        wrong = self.client.post(
+            "/booking-status/cancel/",
+            {"reference": res.booking_reference, "phone": "9111111111"},
+        )
+        self.assertEqual(wrong.status_code, 200)
+        self.assertContains(wrong, "alert-danger")
+        res.refresh_from_db()
+        self.assertEqual(res.status, Reservation.Status.PENDING)
+
+        # Past cutoff rejected with alert-danger and button hidden
+        after_cutoff = timezone.make_aware(
+            datetime.combine(self.tomorrow, time(16, 30)),
+            timezone.get_current_timezone(),
+        )
+        with patch("reservations.services.timezone.now", return_value=after_cutoff):
+            past_resp = self.client.post(
+                "/booking-status/cancel/",
+                {"reference": res.booking_reference, "phone": "9876543210"},
+            )
+        self.assertEqual(past_resp.status_code, 200)
+        self.assertContains(past_resp, "alert-danger")
+        self.assertNotContains(past_resp, "Cancel Reservation")
+        res.refresh_from_db()
+        self.assertEqual(res.status, Reservation.Status.PENDING)
+
+        # Eligible booking cancelled
+        before_cutoff = timezone.make_aware(
+            datetime.combine(self.tomorrow, time(12, 0)),
+            timezone.get_current_timezone(),
+        )
+        with patch("reservations.services.timezone.now", return_value=before_cutoff):
+            ok_resp = self.client.post(
+                "/booking-status/cancel/",
+                {"reference": res.booking_reference, "phone": "09876543210"},
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+            self.assertContains(ok_resp, "alert-success")
+            self.assertContains(ok_resp, "Cancelled")
+            res.refresh_from_db()
+            self.assertEqual(res.status, Reservation.Status.CANCELLED)
+
+            # Idempotent re-cancel shows info message
+            repeat = self.client.post(
+                "/booking-status/cancel/",
+                {"reference": res.booking_reference, "phone": "9876543210"},
+            )
+            self.assertEqual(repeat.status_code, 200)
+            self.assertContains(repeat, "already cancelled")
+
+    def test_contact_inquiry_form_saves_and_validates(self):
+        from .models import ContactInquiry
+
+        # Valid POST with phone normalizes and PRG redirects
+        ok = self.client.post(
+            "/contact/",
+            {
+                "name": "Alice",
+                "email": "alice@example.com",
+                "phone": "98765 43210",
+                "subject": "Private event",
+                "message": "Can we book for 20 people?",
+            },
+        )
+        self.assertEqual(ok.status_code, 302)
+        self.assertEqual(ok["Location"], "/contact/")
+        followed = self.client.get(ok["Location"])
+        self.assertContains(followed, "Thank you for contacting us.")
+        inquiry = ContactInquiry.objects.get()
+        self.assertEqual(inquiry.phone, "+919876543210")
+        self.assertFalse(inquiry.is_resolved)
+
+        # Valid POST with blank optional phone
+        blank_phone = self.client.post(
+            "/contact/",
+            {
+                "name": "Bob",
+                "email": "bob@example.com",
+                "phone": "",
+                "subject": "Hours",
+                "message": "Are you open Sundays?",
+            },
+        )
+        self.assertEqual(blank_phone.status_code, 302)
+        self.assertEqual(ContactInquiry.objects.count(), 2)
+
+        # Invalid phone rejected
+        bad_phone = self.client.post(
+            "/contact/",
+            {
+                "name": "Bad Phone",
+                "email": "bad@example.com",
+                "phone": "not-a-phone",
+                "subject": "Hi",
+                "message": "Test",
+            },
+        )
+        self.assertEqual(bad_phone.status_code, 200)
+        self.assertEqual(ContactInquiry.objects.count(), 2)
+
+        # Invalid email rejected
+        bad_email = self.client.post(
+            "/contact/",
+            {
+                "name": "Bad Email",
+                "email": "not-an-email",
+                "phone": "",
+                "subject": "Hi",
+                "message": "Test",
+            },
+        )
+        self.assertEqual(bad_email.status_code, 200)
+        self.assertEqual(ContactInquiry.objects.count(), 2)
+
+    def test_dashboard_inquiries_and_open_inquiries_context(self):
+        from .models import ContactInquiry
+
+        # Anonymous redirected
+        anon = self.client.get("/dashboard/inquiries/")
+        self.assertEqual(anon.status_code, 302)
+
+        inq_open = ContactInquiry.objects.create(
+            name="Open Sender",
+            email="open@example.com",
+            subject="Open Subject",
+            message="Needs reply",
+            is_resolved=False,
+        )
+        inq_resolved = ContactInquiry.objects.create(
+            name="Resolved Sender",
+            email="resolved@example.com",
+            subject="Resolved Subject",
+            message="Done",
+            is_resolved=True,
+        )
+
+        self.client.force_login(self.staff_user)
+
+        # Dashboard context includes open_inquiries and sidebar link
+        dash = self.client.get("/dashboard/")
+        self.assertEqual(dash.status_code, 200)
+        self.assertEqual(dash.context["open_inquiries"], 1)
+        self.assertContains(dash, 'href="/dashboard/inquiries/"')
+        self.assertContains(dash, "Inquiries")
+
+        # Filter open
+        open_resp = self.client.get("/dashboard/inquiries/?status=open")
+        self.assertEqual(open_resp.status_code, 200)
+        self.assertContains(open_resp, "Open Subject")
+        self.assertNotContains(open_resp, "Resolved Subject")
+
+        # Filter resolved
+        res_resp = self.client.get("/dashboard/inquiries/?status=resolved")
+        self.assertEqual(res_resp.status_code, 200)
+        self.assertContains(res_resp, "Resolved Subject")
+        self.assertNotContains(res_resp, "Open Subject")
+
+        # Toggle resolve -> reopen preserving status filter
+        toggle1 = self.client.post(
+            "/dashboard/inquiries/?status=open",
+            {"inquiry": inq_open.pk, "action": "toggle"},
+        )
+        self.assertEqual(toggle1.status_code, 302)
+        self.assertIn("status=open", toggle1["Location"])
+        inq_open.refresh_from_db()
+        self.assertTrue(inq_open.is_resolved)
+
+        toggle2 = self.client.post(
+            "/dashboard/inquiries/?status=resolved",
+            {"inquiry": inq_open.pk, "action": "toggle"},
+        )
+        self.assertEqual(toggle2.status_code, 302)
+        inq_open.refresh_from_db()
+        self.assertFalse(inq_open.is_resolved)
+
+        # Invalid PK guarded
+        bad_pk = self.client.post(
+            "/dashboard/inquiries/",
+            {"inquiry": "abc", "action": "toggle"},
+        )
+        self.assertEqual(bad_pk.status_code, 302)
+        followed = self.client.get(bad_pk["Location"])
+        self.assertContains(followed, "alert-danger")
+
+        # Delete inquiry
+        del_resp = self.client.post(
+            "/dashboard/inquiries/",
+            {"inquiry": inq_resolved.pk, "action": "delete"},
+        )
+        self.assertEqual(del_resp.status_code, 302)
+        self.assertFalse(ContactInquiry.objects.filter(pk=inq_resolved.pk).exists())

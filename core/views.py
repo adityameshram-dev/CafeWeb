@@ -1,4 +1,5 @@
 import csv
+import uuid
 from datetime import date as date_type
 from functools import wraps
 from urllib.parse import urlencode
@@ -12,16 +13,18 @@ from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import CafeSettings
+from .models import CafeSettings, ContactInquiry
 from .forms import (
     AnnouncementForm,
     CafeSettingsForm,
     CafeTableForm,
     CategoryForm,
+    ContactInquiryForm,
     MenuItemForm,
     OfferForm,
     ReservationCreateForm,
@@ -32,6 +35,8 @@ from announcements.models import Announcement
 from reservations.models import CafeTable, Reservation
 from reservations.services import (
     ReservationError,
+    can_customer_cancel,
+    cancel_reservation_by_customer,
     create_reservation,
     lookup_reservation,
     update_reservation_status,
@@ -167,7 +172,15 @@ def announcements(request):
 
 
 def contact(request):
-    return render(request, "customer/contact.html", cafe_context())
+    if request.method == "POST":
+        form = ContactInquiryForm(request.POST)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Thank you for contacting us. We will get back to you soon.")
+            return redirect("contact")
+    else:
+        form = ContactInquiryForm()
+    return render(request, "customer/contact.html", {**cafe_context(), "form": form})
 
 
 def reservation(request):
@@ -185,6 +198,7 @@ def reservation(request):
                     booking_time=data["booking_time"],
                     number_of_guests=data["number_of_guests"],
                     special_requests=data.get("special_requests", ""),
+                    idempotency_key=data.get("idempotency_key") or None,
                 )
             except ReservationError as exc:
                 if exc.code == "invalid_phone":
@@ -199,22 +213,83 @@ def reservation(request):
                 else:
                     form.add_error(None, exc.message)
             else:
-                context["reservation"] = created_reservation
+                request.session["last_reservation_reference"] = created_reservation.booking_reference
+                return redirect(f"{reverse('reservation')}?submitted=1")
     else:
-        form = ReservationCreateForm()
+        if request.GET.get("submitted") == "1":
+            reference = request.session.get("last_reservation_reference")
+            if reference:
+                submitted_reservation = (
+                    Reservation.objects.select_related("table")
+                    .filter(booking_reference=reference)
+                    .first()
+                )
+                if submitted_reservation is not None:
+                    context["reservation"] = submitted_reservation
+        form = ReservationCreateForm(initial={"idempotency_key": uuid.uuid4().hex})
     context["form"] = form
     return render(request, "customer/reservation.html", context)
 
 
+def _booking_status_context(reservation_obj, reference="", phone=""):
+    cafe = CafeSettings.load()
+    if reservation_obj is not None:
+        can_cancel, cancel_reason = can_customer_cancel(reservation_obj, cafe)
+    else:
+        can_cancel, cancel_reason = False, ""
+    return {
+        "cafe": cafe,
+        "reservation": reservation_obj,
+        "can_cancel": can_cancel,
+        "cancel_reason": cancel_reason,
+        "lookup_reference": reference,
+        "lookup_phone": phone,
+    }
+
+
 def booking_status(request):
     reservation_obj = None
+    reference = ""
+    phone = ""
     if request.method == "POST":
         reference = request.POST.get("reference", "")
         phone = request.POST.get("phone", "")
         reservation_obj = lookup_reservation(reference, phone)
         if reservation_obj is None:
             messages.error(request, "No reservation matched that reference and phone number.")
-    return render(request, "customer/booking_status.html", {**cafe_context(), "reservation": reservation_obj})
+    return render(
+        request,
+        "customer/booking_status.html",
+        _booking_status_context(reservation_obj, reference=reference, phone=phone),
+    )
+
+
+@require_POST
+def booking_cancel(request):
+    reference = request.POST.get("reference", "")
+    phone = request.POST.get("phone", "")
+    reservation_obj = None
+    try:
+        reservation_obj, changed = cancel_reservation_by_customer(reference, phone)
+    except ReservationError as exc:
+        messages.error(request, exc.message)
+        reservation_obj = lookup_reservation(reference, phone)
+    else:
+        if changed:
+            messages.success(
+                request,
+                f"Reservation {reservation_obj.booking_reference} has been cancelled.",
+            )
+        else:
+            messages.info(
+                request,
+                f"Reservation {reservation_obj.booking_reference} is already cancelled.",
+            )
+    return render(
+        request,
+        "customer/booking_status.html",
+        _booking_status_context(reservation_obj, reference=reference, phone=phone),
+    )
 
 
 @staff_only
@@ -227,6 +302,7 @@ def dashboard(request):
         "confirmed_reservations": Reservation.objects.filter(status=Reservation.Status.CONFIRMED).count(),
         "total_menu_items": MenuItem.objects.count(),
         "active_offers": Offer.objects.filter(is_active=True, start_date__lte=today, expiry_date__gte=today).count(),
+        "open_inquiries": ContactInquiry.objects.filter(is_resolved=False).count(),
         "today_reservations": Reservation.objects.filter(booking_date=today).select_related("table").order_by("booking_time"),
     })
     return render(request, "dashboard/index.html", context)
@@ -478,6 +554,67 @@ def dashboard_reservations_export(request):
             _csv_safe(item.special_requests),
         ])
     return response
+
+
+@staff_only
+def dashboard_inquiries(request):
+    raw_status = request.GET.get("status", "").strip().lower()
+    inquiries = ContactInquiry.objects.all()
+    active_filters = {}
+    if raw_status == "open":
+        inquiries = inquiries.filter(is_resolved=False)
+        active_filters["status"] = "open"
+    elif raw_status == "resolved":
+        inquiries = inquiries.filter(is_resolved=True)
+        active_filters["status"] = "resolved"
+
+    filter_query = urlencode(active_filters)
+    redirect_params = dict(active_filters)
+    page_param = _parse_positive_int(request.GET.get("page"))
+    if page_param is not None:
+        redirect_params["page"] = str(page_param)
+    redirect_query = urlencode(redirect_params)
+
+    if request.method == "POST":
+        redirect_url = reverse("dashboard_inquiries")
+        if redirect_query:
+            redirect_url = f"{redirect_url}?{redirect_query}"
+
+        inquiry_id = _parse_positive_int(request.POST.get("inquiry"))
+        if inquiry_id is None:
+            messages.error(request, "Invalid inquiry ID.")
+            return redirect(redirect_url)
+
+        inquiry = get_object_or_404(ContactInquiry, pk=inquiry_id)
+        action = request.POST.get("action")
+        if action == "toggle":
+            inquiry.is_resolved = not inquiry.is_resolved
+            inquiry.save(update_fields=("is_resolved", "updated_at"))
+            if inquiry.is_resolved:
+                messages.success(request, "Inquiry marked as resolved.")
+            else:
+                messages.success(request, "Inquiry reopened.")
+        elif action == "delete":
+            inquiry.delete()
+            messages.success(request, "Inquiry deleted.")
+        else:
+            messages.error(request, "Invalid action.")
+        return redirect(redirect_url)
+
+    paginator = Paginator(inquiries, 20)
+    page_obj = paginator.get_page(request.GET.get("page"))
+
+    return render(request, "dashboard/inquiries.html", {
+        **cafe_context(),
+        "inquiries": page_obj,
+        "page_obj": page_obj,
+        "status_filter": active_filters.get("status", ""),
+        "filter_query": filter_query,
+        "redirect_query": redirect_query,
+        "open_count": ContactInquiry.objects.filter(is_resolved=False).count(),
+        "resolved_count": ContactInquiry.objects.filter(is_resolved=True).count(),
+        "total_count": ContactInquiry.objects.count(),
+    })
 
 
 @staff_only

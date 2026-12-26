@@ -4,11 +4,13 @@ from django.urls import path
 from .views import (
     about,
     announcements,
+    booking_cancel,
     booking_status,
     contact,
     dashboard,
     dashboard_announcements,
     dashboard_categories,
+    dashboard_inquiries,
     dashboard_menu,
     dashboard_offers,
     dashboard_reservations,
@@ -29,6 +31,7 @@ urlpatterns = [
     path("announcements/", announcements, name="announcements"),
     path("reservation/", reservation, name="reservation"),
     path("booking-status/", booking_status, name="booking_status"),
+    path("booking-status/cancel/", booking_cancel, name="booking_cancel"),
     path("contact/", contact, name="contact"),
     path("dashboard/login/", LoginView.as_view(template_name="dashboard/login.html"), name="dashboard_login"),
     path("dashboard/logout/", LogoutView.as_view(), name="dashboard_logout"),
@@ -45,5 +48,6 @@ urlpatterns = [
     path("dashboard/tables/<int:object_id>/", dashboard_tables, name="dashboard_table_edit"),
     path("dashboard/reservations/", dashboard_reservations, name="dashboard_reservations"),
     path("dashboard/reservations/export/", dashboard_reservations_export, name="dashboard_reservations_export"),
+    path("dashboard/inquiries/", dashboard_inquiries, name="dashboard_inquiries"),
     path("dashboard/settings/", dashboard_settings, name="dashboard_settings"),
 ]

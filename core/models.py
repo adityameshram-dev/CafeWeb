@@ -49,3 +49,21 @@ class CafeSettings(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class ContactInquiry(models.Model):
+    name = models.CharField(max_length=150)
+    email = models.EmailField()
+    phone = models.CharField(max_length=30, blank=True)
+    subject = models.CharField(max_length=200)
+    message = models.TextField()
+    is_resolved = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ("is_resolved", "-created_at")
+        verbose_name_plural = "Contact inquiries"
+
+    def __str__(self):
+        return f"{self.subject} ({self.name})"

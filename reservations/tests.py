@@ -855,3 +855,95 @@ class SqliteImmediateLockTests(TransactionTestCase):
         self.assertIn("BEGIN IMMEDIATE", executed_sql)
         self.assertIsNone(connection.transaction_mode)
 
+
+class CancelAPITests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.cancellation_cutoff_hours = 2
+        self.cafe.is_open = True
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="C1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.client_api = APIClient()
+
+    def test_cancel_api_valid_and_idempotent_repeat(self):
+        res, _ = create_reservation(
+            customer_name="API Cancel",
+            email="apicancel@example.com",
+            phone="+91 98765-43210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            number_of_guests=2,
+        )
+        before_cutoff = _aware(self.tomorrow, time(12, 0))
+        with patch("reservations.services.timezone.now", return_value=before_cutoff):
+            first = self.client_api.post(
+                "/api/reservations/cancel/",
+                {"reference": res.booking_reference, "phone": "09876543210"},
+                format="json",
+            )
+            self.assertEqual(first.status_code, 200)
+            self.assertTrue(first.json()["cancelled"])
+            self.assertEqual(first.json()["reservation"]["status"], Reservation.Status.CANCELLED)
+
+            second = self.client_api.post(
+                "/api/reservations/cancel/",
+                {"reference": res.booking_reference, "phone": "98765 43210"},
+                format="json",
+            )
+            self.assertEqual(second.status_code, 200)
+            self.assertFalse(second.json()["cancelled"])
+            self.assertEqual(second.json()["reservation"]["status"], Reservation.Status.CANCELLED)
+
+    def test_cancel_api_past_cutoff_returns_400(self):
+        res, _ = create_reservation(
+            customer_name="Late Cancel",
+            email="latecancel@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            number_of_guests=2,
+        )
+        after_cutoff = _aware(self.tomorrow, time(16, 30))
+        with patch("reservations.services.timezone.now", return_value=after_cutoff):
+            resp = self.client_api.post(
+                "/api/reservations/cancel/",
+                {"reference": res.booking_reference, "phone": "9876543210"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["code"], "cutoff_passed")
+        res.refresh_from_db()
+        self.assertEqual(res.status, Reservation.Status.PENDING)
+
+    def test_cancel_api_wrong_ref_or_phone_returns_404(self):
+        res, _ = create_reservation(
+            customer_name="Not Found",
+            email="nf@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            number_of_guests=2,
+        )
+        r_ref = self.client_api.post(
+            "/api/reservations/cancel/",
+            {"reference": "CAF-NOPE", "phone": "9876543210"},
+            format="json",
+        )
+        self.assertEqual(r_ref.status_code, 404)
+        self.assertEqual(r_ref.json()["code"], "not_found")
+        r_phone = self.client_api.post(
+            "/api/reservations/cancel/",
+            {"reference": res.booking_reference, "phone": "9111111111"},
+            format="json",
+        )
+        self.assertEqual(r_phone.status_code, 404)
+        self.assertEqual(r_phone.json()["code"], "not_found")
+
+    def test_cancel_api_missing_fields_returns_400(self):
+        resp = self.client_api.post("/api/reservations/cancel/", {"reference": ""}, format="json")
+        self.assertEqual(resp.status_code, 400)
+
