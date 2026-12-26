@@ -1746,3 +1746,124 @@ class Milestone7UITests(TestCase):
             content = tpl.read_text(encoding="utf-8")
             with self.subTest(template=str(tpl.relative_to(templates_dir))):
                 self.assertNotIn("|safe", content)
+
+
+class Milestone8DeploymentReadinessTests(TestCase):
+    def _reload_settings(self, **env_overrides):
+        import importlib
+        import os
+        from unittest.mock import patch
+
+        import config.settings as settings_module
+
+        env = {
+            "DJANGO_SECRET_KEY": "test-secret-key-for-settings-reload",
+            "DJANGO_DEBUG": "True",
+            "DATABASE_URL": "",
+        }
+        env.update(env_overrides)
+        saved_env = os.environ.copy()
+        try:
+            with patch("dotenv.load_dotenv", return_value=False):
+                os.environ.update(env)
+                reloaded = importlib.reload(settings_module)
+                return {
+                    "DATABASES": reloaded.DATABASES,
+                    "MIDDLEWARE": list(reloaded.MIDDLEWARE),
+                    "STORAGES": reloaded.STORAGES,
+                    "LOGGING": reloaded.LOGGING,
+                    "DEBUG": reloaded.DEBUG,
+                }
+        finally:
+            os.environ.clear()
+            os.environ.update(saved_env)
+            with patch("dotenv.load_dotenv", return_value=False):
+                importlib.reload(settings_module)
+
+    def test_empty_database_url_uses_sqlite_with_timeout(self):
+        cfg = self._reload_settings(DATABASE_URL="")
+        default_db = cfg["DATABASES"]["default"]
+        self.assertEqual(default_db["ENGINE"], "django.db.backends.sqlite3")
+        self.assertEqual(default_db["OPTIONS"]["timeout"], 20)
+
+    def test_postgres_database_url_parsed_without_live_connection(self):
+        cfg = self._reload_settings(
+            DATABASE_URL="postgres://user:pass@db.example.com:5432/cafe"
+        )
+        default_db = cfg["DATABASES"]["default"]
+        self.assertIn("postgresql", default_db["ENGINE"])
+        self.assertEqual(default_db["NAME"], "cafe")
+        self.assertEqual(default_db["USER"], "user")
+        self.assertEqual(default_db["PASSWORD"], "pass")
+        self.assertEqual(default_db["HOST"], "db.example.com")
+        self.assertEqual(default_db["PORT"], 5432)
+        self.assertEqual(default_db["CONN_MAX_AGE"], 600)
+        self.assertTrue(default_db["CONN_HEALTH_CHECKS"])
+
+    def test_whitenoise_middleware_follows_security_middleware(self):
+        from django.conf import settings
+
+        middleware = list(settings.MIDDLEWARE)
+        sec_idx = middleware.index("django.middleware.security.SecurityMiddleware")
+        wn_idx = middleware.index("whitenoise.middleware.WhiteNoiseMiddleware")
+        self.assertEqual(wn_idx, sec_idx + 1)
+
+    def test_storages_staticfiles_backend_depends_on_debug(self):
+        dev_cfg = self._reload_settings(DJANGO_DEBUG="True")
+        self.assertEqual(
+            dev_cfg["STORAGES"]["default"]["BACKEND"],
+            "django.core.files.storage.FileSystemStorage",
+        )
+        self.assertEqual(
+            dev_cfg["STORAGES"]["staticfiles"]["BACKEND"],
+            "django.contrib.staticfiles.storage.StaticFilesStorage",
+        )
+
+        prod_cfg = self._reload_settings(DJANGO_DEBUG="False")
+        self.assertEqual(
+            prod_cfg["STORAGES"]["default"]["BACKEND"],
+            "django.core.files.storage.FileSystemStorage",
+        )
+        self.assertEqual(
+            prod_cfg["STORAGES"]["staticfiles"]["BACKEND"],
+            "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        )
+
+    def test_logging_defines_console_handler_and_app_loggers(self):
+        from django.conf import settings
+
+        logging_cfg = getattr(settings, "LOGGING", {})
+        self.assertIn("handlers", logging_cfg)
+        self.assertIn("console", logging_cfg["handlers"])
+        self.assertEqual(
+            logging_cfg["handlers"]["console"]["class"],
+            "logging.StreamHandler",
+        )
+        loggers = logging_cfg.get("loggers", {})
+        for app_name in ("core", "reservations", "menu", "offers", "announcements"):
+            with self.subTest(logger=app_name):
+                self.assertIn(app_name, loggers)
+                self.assertEqual(loggers[app_name]["level"], "INFO")
+        self.assertEqual(loggers["django"]["level"], "WARNING")
+        self.assertEqual(logging_cfg["root"]["level"], "WARNING")
+
+    def test_procfile_and_requirements_contain_deployment_dependencies(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        base = Path(settings.BASE_DIR)
+        procfile = (base / "Procfile").read_text(encoding="utf-8").strip()
+        self.assertEqual(
+            procfile,
+            "web: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 3 --timeout 60",
+        )
+
+        reqs = (base / "requirements.txt").read_text(encoding="utf-8")
+        for pin in (
+            "dj-database-url==3.2.0",
+            "gunicorn==27.0.1",
+            "psycopg[binary]==3.3.11",
+            "whitenoise==6.12.0",
+        ):
+            with self.subTest(pin=pin):
+                self.assertIn(pin, reqs)
