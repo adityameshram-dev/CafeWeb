@@ -954,3 +954,52 @@ class Milestone4CustomerTests(TestCase):
         )
         self.assertEqual(del_resp.status_code, 302)
         self.assertFalse(ContactInquiry.objects.filter(pk=inq_resolved.pk).exists())
+
+    def test_fresh_reservation_get_clears_last_reservation_reference(self):
+        get_resp = self.client.get("/reservation/")
+        idem_key = self._extract_idempotency_key(get_resp)
+
+        post_resp = self.client.post(
+            "/reservation/",
+            {
+                "customer_name": "Previous Guest",
+                "email": "prev@example.com",
+                "phone": "9876543210",
+                "booking_date": self.tomorrow.isoformat(),
+                "booking_time": "12:00",
+                "number_of_guests": 2,
+                "special_requests": "",
+                "idempotency_key": idem_key,
+            },
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        res = Reservation.objects.get()
+
+        # Refreshing ?submitted=1 still shows confirmation
+        confirm = self.client.get("/reservation/?submitted=1")
+        self.assertContains(confirm, res.booking_reference)
+
+        # Fresh GET /reservation/ clears the session reference
+        fresh = self.client.get("/reservation/")
+        self.assertEqual(fresh.status_code, 200)
+        self.assertNotIn("last_reservation_reference", self.client.session)
+        self.assertContains(fresh, 'id="id_customer_name"')
+
+        # Subsequent ?submitted=1 shows the form, NOT the previous customer's confirmation
+        after = self.client.get("/reservation/?submitted=1")
+        self.assertEqual(after.status_code, 200)
+        self.assertNotContains(after, res.booking_reference)
+        self.assertNotContains(after, "Previous Guest")
+        self.assertContains(after, 'id="id_customer_name"')
+
+    def test_deleted_reservation_in_session_pops_ref_and_shows_info_banner(self):
+        session = self.client.session
+        session["last_reservation_reference"] = "CAF-DELETED"
+        session.save()
+
+        resp = self.client.get("/reservation/?submitted=1")
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("last_reservation_reference", self.client.session)
+        self.assertContains(resp, "alert-info")
+        self.assertContains(resp, "Your previous booking confirmation is no longer available.")
+        self.assertContains(resp, 'id="id_customer_name"')

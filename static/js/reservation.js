@@ -45,6 +45,7 @@
     const guestsVal = guestsInput.value.trim();
 
     if (!dateVal || !timeVal || !guestsVal) {
+      latestRequestId += 1;
       setStatus("", "");
       return;
     }
@@ -82,9 +83,11 @@
           return;
         }
 
-        const tables = Array.isArray(result.data.tables)
-          ? result.data.tables
-          : [];
+        if (!result.data || !Array.isArray(result.data.tables)) {
+          setStatus("danger", "Could not check availability right now.");
+          return;
+        }
+        const tables = result.data.tables;
         const startLabel = formatTime(result.data.time || timeVal);
         const endLabel = formatTime(result.data.end_time || "");
         const windowLabel =

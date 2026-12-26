@@ -91,6 +91,14 @@ class ReservationCancelAPIView(APIView):
     permission_classes = (AllowAny,)
 
     def post(self, request):
+        if not isinstance(request.data, dict):
+            return Response(
+                {
+                    "detail": "Provide a JSON object with reference and phone.",
+                    "code": "invalid_payload",
+                },
+                status=400,
+            )
         raw_reference = request.data.get("reference")
         raw_phone = request.data.get("phone")
         reference = raw_reference.strip() if isinstance(raw_reference, str) else ""

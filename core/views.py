@@ -226,6 +226,14 @@ def reservation(request):
                 )
                 if submitted_reservation is not None:
                     context["reservation"] = submitted_reservation
+                else:
+                    request.session.pop("last_reservation_reference", None)
+                    messages.info(
+                        request,
+                        "Your previous booking confirmation is no longer available.",
+                    )
+        else:
+            request.session.pop("last_reservation_reference", None)
         form = ReservationCreateForm(initial={"idempotency_key": uuid.uuid4().hex})
     context["form"] = form
     return render(request, "customer/reservation.html", context)

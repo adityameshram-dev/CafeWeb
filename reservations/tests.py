@@ -947,3 +947,8 @@ class CancelAPITests(TestCase):
         resp = self.client_api.post("/api/reservations/cancel/", {"reference": ""}, format="json")
         self.assertEqual(resp.status_code, 400)
 
+    def test_cancel_api_non_dict_json_payload_returns_400(self):
+        resp = self.client_api.post("/api/reservations/cancel/", [], format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json()["code"], "invalid_payload")
+
