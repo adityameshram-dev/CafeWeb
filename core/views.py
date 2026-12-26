@@ -1,8 +1,13 @@
+from datetime import date as date_type
+from functools import wraps
+from urllib.parse import urlencode
+
 from django.conf import settings
-from django.http import JsonResponse
-from django.contrib.auth.decorators import user_passes_test
 from django.contrib import messages
+from django.contrib.auth.views import redirect_to_login
+from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
@@ -78,7 +83,17 @@ class AdminCafeAPIView(APIView):
         return Response({"detail": "Cafe settings updated."})
 
 
-staff_only = user_passes_test(lambda user: user.is_active and user.is_staff)
+def staff_only(view_func):
+    @wraps(view_func)
+    def _wrapped(request, *args, **kwargs):
+        user = request.user
+        if user.is_authenticated and user.is_active and user.is_staff:
+            return view_func(request, *args, **kwargs)
+        if user.is_authenticated:
+            messages.error(request, "Staff access is required to view the dashboard.")
+        return redirect_to_login(request.get_full_path(), login_url=settings.LOGIN_URL)
+
+    return _wrapped
 
 
 def cafe_context():
@@ -101,11 +116,19 @@ def about(request):
 
 def menu(request):
     context = cafe_context()
-    category_id = request.GET.get("category")
+    raw_category = request.GET.get("category")
     categories = Category.objects.filter(is_active=True)
-    items = MenuItem.objects.select_related("category").filter(category__is_active=True)
-    if category_id:
-        items = items.filter(category_id=category_id)
+    items = MenuItem.objects.select_related("category").filter(
+        is_available=True,
+        category__is_active=True,
+    )
+    if raw_category:
+        try:
+            category_id = int(raw_category)
+        except (TypeError, ValueError):
+            category_id = None
+        if category_id and category_id > 0:
+            items = items.filter(category_id=category_id)
     context.update({"categories": categories, "items": items})
     return render(request, "customer/menu.html", context)
 
@@ -292,20 +315,49 @@ def dashboard_tables(request, object_id=None):
 @staff_only
 def dashboard_reservations(request):
     reservations = Reservation.objects.select_related("table").all()
-    date = request.GET.get("date")
-    status = request.GET.get("status")
-    if date:
-        reservations = reservations.filter(booking_date=date)
-    if status:
-        reservations = reservations.filter(status=status)
+    valid_statuses = {choice.value for choice in Reservation.Status}
+    raw_date = request.GET.get("date", "").strip()
+    raw_status = request.GET.get("status", "").strip()
+    active_filters = {}
+
+    if raw_date:
+        try:
+            parsed_date = date_type.fromisoformat(raw_date)
+        except ValueError:
+            messages.error(request, "Invalid date filter ignored.")
+        else:
+            reservations = reservations.filter(booking_date=parsed_date)
+            active_filters["date"] = parsed_date.isoformat()
+
+    if raw_status:
+        if raw_status in valid_statuses:
+            reservations = reservations.filter(status=raw_status)
+            active_filters["status"] = raw_status
+        else:
+            messages.error(request, "Invalid status filter ignored.")
+
     if request.method == "POST":
-        reservation = get_object_or_404(Reservation, pk=request.POST.get("reservation"))
+        redirect_url = reverse("dashboard_reservations")
+        if active_filters:
+            redirect_url = f"{redirect_url}?{urlencode(active_filters)}"
+
+        raw_reservation_id = request.POST.get("reservation")
+        try:
+            reservation_id = int(raw_reservation_id)
+        except (TypeError, ValueError):
+            messages.error(request, "Invalid reservation ID.")
+            return redirect(redirect_url)
+
+        reservation_obj = get_object_or_404(Reservation, pk=reservation_id)
         new_status = request.POST.get("status")
-        if new_status in {choice.value for choice in Reservation.Status}:
-            reservation.status = new_status
-            reservation.save(update_fields=("status", "updated_at"))
+        if new_status in valid_statuses:
+            reservation_obj.status = new_status
+            reservation_obj.save(update_fields=("status", "updated_at"))
             messages.success(request, "Reservation status updated.")
-        return redirect("dashboard_reservations")
+        else:
+            messages.error(request, "Invalid reservation status.")
+        return redirect(redirect_url)
+
     return render(request, "dashboard/reservations.html", {
         **cafe_context(),
         "reservations": reservations,

@@ -198,3 +198,119 @@ class SeedDemoCommandTests(TestCase):
             2,
         )
         self.assertEqual(Announcement.objects.count(), 3)
+
+
+class Milestone1Tests(TestCase):
+    def setUp(self):
+        CafeSettings.load()
+        self.category = Category.objects.create(name="Coffee")
+        self.available_item = MenuItem.objects.create(
+            category=self.category,
+            name="Available Latte",
+            price="150",
+            is_available=True,
+        )
+        self.unavailable_item = MenuItem.objects.create(
+            category=self.category,
+            name="Sold Out Mocha",
+            price="180",
+            is_available=False,
+        )
+        self.table = CafeTable.objects.create(table_number="M1", capacity=4)
+        self.booking_date = timezone.localdate() + timedelta(days=1)
+        self.reservation = Reservation.objects.create(
+            table=self.table,
+            customer_name="Jane Doe",
+            email="jane@example.com",
+            phone="9876543210",
+            booking_date=self.booking_date,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+        self.staff_user = User.objects.create_user(
+            username="m1staff", password="StrongPass!2026", is_staff=True
+        )
+        self.regular_user = User.objects.create_user(
+            username="m1user", password="StrongPass!2026", is_staff=False
+        )
+
+    def test_menu_invalid_category_non_numeric_returns_200(self):
+        response = self.client.get("/menu/?category=abc")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Available Latte")
+
+    def test_menu_invalid_category_negative_returns_200(self):
+        response = self.client.get("/menu/?category=-1")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Available Latte")
+
+    def test_menu_hides_unavailable_items(self):
+        response = self.client.get("/menu/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Available Latte")
+        self.assertNotContains(response, "Sold Out Mocha")
+
+    def test_dashboard_reservations_invalid_date_returns_200_with_danger_alert(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.get("/dashboard/reservations/?date=bad-date")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "alert-danger")
+        self.assertContains(response, "Invalid date filter ignored.")
+
+    def test_dashboard_reservations_post_invalid_pk_redirects_with_danger_alert(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.post(
+            "/dashboard/reservations/",
+            {"reservation": "abc", "status": Reservation.Status.CONFIRMED},
+        )
+        self.assertEqual(response.status_code, 302)
+        followed = self.client.get(response["Location"])
+        self.assertContains(followed, "alert-danger")
+        self.assertContains(followed, "Invalid reservation ID.")
+
+    def test_dashboard_reservations_post_invalid_status_redirects_with_danger_alert(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.post(
+            "/dashboard/reservations/",
+            {"reservation": self.reservation.pk, "status": "bogus"},
+        )
+        self.assertEqual(response.status_code, 302)
+        followed = self.client.get(response["Location"])
+        self.assertContains(followed, "alert-danger")
+        self.assertContains(followed, "Invalid reservation status.")
+
+    def test_dashboard_reservations_post_preserves_filter_query_params(self):
+        self.client.force_login(self.staff_user)
+        date_str = self.booking_date.isoformat()
+        response = self.client.post(
+            f"/dashboard/reservations/?date={date_str}&status=pending",
+            {"reservation": self.reservation.pk, "status": Reservation.Status.CONFIRMED},
+        )
+        self.assertEqual(response.status_code, 302)
+        location = response["Location"]
+        self.assertIn(f"date={date_str}", location)
+        self.assertIn("status=pending", location)
+
+    def test_booking_status_failed_lookup_renders_alert_danger_not_error(self):
+        response = self.client.post(
+            "/booking-status/",
+            {"reference": "NOPE123", "phone": "0000000000"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "alert-danger")
+        self.assertNotContains(response, "alert-error")
+
+    def test_non_staff_authenticated_user_redirected_with_message(self):
+        self.client.force_login(self.regular_user)
+        response = self.client.get("/dashboard/")
+        self.assertRedirects(
+            response,
+            "/dashboard/login/?next=/dashboard/",
+            fetch_redirect_response=False,
+        )
+        followed = self.client.get(response["Location"])
+        self.assertEqual(followed.status_code, 200)
+        self.assertContains(followed, "alert-danger")
+        self.assertContains(followed, "Staff access is required to view the dashboard.")
