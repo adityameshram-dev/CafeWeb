@@ -61,7 +61,7 @@
           {% endif %}
         </td>
         <td>
-          <form method="post" action="{% url 'dashboard_reservations' %}{% if filter_query %}?{{ filter_query }}{% endif %}" class="d-flex gap-1">
+          <form method="post" action="{% url 'dashboard_reservations' %}{% if redirect_query %}?{{ redirect_query }}{% endif %}" class="d-flex gap-1">
             {% csrf_token %}
             <input type="hidden" name="reservation" value="{{ item.id }}">
             <select class="form-select form-select-sm" name="status">

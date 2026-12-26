@@ -569,3 +569,47 @@ class Milestone3DashboardTests(TestCase):
         resp_logo = self.client.get("/dashboard/settings/")
         self.assertEqual(resp_logo.status_code, 200)
         self.assertContains(resp_logo, "cafe/test-logo.png")
+
+    def test_huge_category_id_does_not_overflow_500(self):
+        self.client.force_login(self.staff_user)
+        cat = Category.objects.create(name="Coffee")
+        MenuItem.objects.create(
+            category=cat,
+            name="Espresso",
+            price="120",
+            is_available=True,
+        )
+        for url in (
+            "/dashboard/menu/?category=99999999999999999999",
+            "/menu/?category=99999999999999999999",
+        ):
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                self.assertContains(resp, "Espresso")
+
+    def test_reservations_post_preserves_page_and_filters(self):
+        self.client.force_login(self.staff_user)
+        res = Reservation.objects.create(
+            table=self.table,
+            customer_name="Page Two Guest",
+            email="p2@example.com",
+            phone="+919800000099",
+            booking_date=self.booking_date,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+        get_resp = self.client.get("/dashboard/reservations/?page=2&status=pending")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.context["redirect_query"], "status=pending&page=2")
+        self.assertNotIn("page=", get_resp.context["filter_query"])
+
+        post_resp = self.client.post(
+            "/dashboard/reservations/?page=2&status=pending",
+            {"reservation": res.pk, "status": Reservation.Status.CONFIRMED},
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertIn("page=2", post_resp["Location"])
+        self.assertIn("status=pending", post_resp["Location"])

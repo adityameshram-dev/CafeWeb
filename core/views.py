@@ -123,6 +123,19 @@ def about(request):
     return render(request, "customer/about.html", cafe_context())
 
 
+_MAX_INT64 = 9_223_372_036_854_775_807
+
+
+def _parse_positive_int(raw_value):
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError):
+        return None
+    if 0 < value <= _MAX_INT64:
+        return value
+    return None
+
+
 def menu(request):
     context = cafe_context()
     raw_category = request.GET.get("category")
@@ -132,11 +145,8 @@ def menu(request):
         category__is_active=True,
     )
     if raw_category:
-        try:
-            category_id = int(raw_category)
-        except (TypeError, ValueError):
-            category_id = None
-        if category_id and category_id > 0:
+        category_id = _parse_positive_int(raw_category)
+        if category_id is not None:
             items = items.filter(category_id=category_id)
     context.update({"categories": categories, "items": items})
     return render(request, "customer/menu.html", context)
@@ -280,11 +290,8 @@ def dashboard_menu(request, object_id=None):
         if raw_q:
             items = items.filter(Q(name__icontains=raw_q) | Q(description__icontains=raw_q))
         if raw_category:
-            try:
-                category_id = int(raw_category)
-            except (TypeError, ValueError):
-                category_id = None
-            if category_id and category_id > 0:
+            category_id = _parse_positive_int(raw_category)
+            if category_id is not None:
                 items = items.filter(category_id=category_id)
                 selected_category = category_id
         return render(
@@ -395,16 +402,19 @@ def _filter_reservations(request, emit_messages=False):
 def dashboard_reservations(request):
     reservations, active_filters = _filter_reservations(request, emit_messages=True)
     filter_query = urlencode(active_filters)
+    redirect_params = dict(active_filters)
+    page_param = _parse_positive_int(request.GET.get("page"))
+    if page_param is not None:
+        redirect_params["page"] = str(page_param)
+    redirect_query = urlencode(redirect_params)
 
     if request.method == "POST":
         redirect_url = reverse("dashboard_reservations")
-        if filter_query:
-            redirect_url = f"{redirect_url}?{filter_query}"
+        if redirect_query:
+            redirect_url = f"{redirect_url}?{redirect_query}"
 
-        raw_reservation_id = request.POST.get("reservation")
-        try:
-            reservation_id = int(raw_reservation_id)
-        except (TypeError, ValueError):
+        reservation_id = _parse_positive_int(request.POST.get("reservation"))
+        if reservation_id is None:
             messages.error(request, "Invalid reservation ID.")
             return redirect(redirect_url)
 
@@ -430,6 +440,7 @@ def dashboard_reservations(request):
         "page_obj": page_obj,
         "statuses": Reservation.Status.choices,
         "filter_query": filter_query,
+        "redirect_query": redirect_query,
     })
 
 
