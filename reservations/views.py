@@ -1,6 +1,5 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
-from django.db import connection
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAdminUser
@@ -13,10 +12,9 @@ from .models import CafeTable, Reservation
 from .serializers import CafeTableSerializer, ReservationCreateSerializer, ReservationSerializer
 from .services import (
     ReservationError,
-    _run_with_write_lock,
     create_reservation,
     find_available_tables,
-    has_table_conflict,
+    update_reservation,
     update_reservation_status,
     validate_booking_window,
 )
@@ -27,6 +25,12 @@ def _error_response(exc: ReservationError) -> Response:
         {"detail": exc.message, "code": exc.code},
         status=exc.http_status,
     )
+
+
+def _extract_idempotency_key(request, validated_data) -> str | None:
+    header_key = (request.headers.get("Idempotency-Key") or "").strip()
+    body_key = (validated_data.get("idempotency_key") or "").strip()
+    return header_key or body_key or None
 
 
 class AvailabilityAPIView(APIView):
@@ -65,8 +69,8 @@ class ReservationCreateAPIView(APIView):
         serializer = ReservationCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
-        body_key = data.pop("idempotency_key", None)
-        idempotency_key = request.headers.get("Idempotency-Key") or body_key
+        idempotency_key = _extract_idempotency_key(request, data)
+        data.pop("idempotency_key", None)
 
         try:
             reservation, created = create_reservation(
@@ -101,8 +105,8 @@ class AdminReservationViewSet(viewsets.ModelViewSet):
         serializer = ReservationCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
-        body_key = data.pop("idempotency_key", None)
-        idempotency_key = request.headers.get("Idempotency-Key") or body_key
+        idempotency_key = _extract_idempotency_key(request, data)
+        data.pop("idempotency_key", None)
 
         try:
             reservation, created = create_reservation(
@@ -122,63 +126,9 @@ class AdminReservationViewSet(viewsets.ModelViewSet):
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
-        validated = serializer.validated_data
-
-        def _do_update():
-            if connection.vendor != "sqlite":
-                table_ids = sorted({instance.table_id, validated.get("table", instance.table).pk})
-                list(
-                    CafeTable.objects.select_for_update()
-                    .filter(pk__in=table_ids)
-                    .order_by("id")
-                )
-            current = Reservation.objects.select_related("table").get(pk=instance.pk)
-            new_status = validated.get("status", current.status)
-            new_table = validated.get("table", current.table)
-            new_date = validated.get("booking_date", current.booking_date)
-            new_time = validated.get("booking_time", current.booking_time)
-            new_end_time = current.end_time
-            if "booking_time" in validated and new_time != current.booking_time:
-                cafe = CafeSettings.load()
-                end_dt = datetime.combine(new_date, new_time) + timedelta(
-                    minutes=cafe.reservation_duration_minutes
-                )
-                if end_dt.date() != new_date:
-                    raise ReservationError(
-                        "Bookings cannot extend past midnight.",
-                        code="midnight_overflow",
-                        http_status=400,
-                    )
-                new_end_time = end_dt.time()
-
-            scheduling_changed = (
-                new_status != current.status
-                or new_table.pk != current.table_id
-                or new_date != current.booking_date
-                or new_time != current.booking_time
-            )
-            if new_status in Reservation.BLOCKING_STATUSES and scheduling_changed:
-                if has_table_conflict(
-                    new_table.pk,
-                    new_date,
-                    new_time,
-                    new_end_time,
-                    exclude_reservation_id=current.pk,
-                ):
-                    raise ReservationError(
-                        "Cannot update reservation because the table has an overlapping booking.",
-                        code="conflict",
-                        http_status=409,
-                    )
-
-            for attr, value in validated.items():
-                setattr(current, attr, value)
-            current.end_time = new_end_time
-            current.save()
-            return current
 
         try:
-            updated = _run_with_write_lock(_do_update)
+            updated = update_reservation(instance.pk, serializer.validated_data)
         except ReservationError as exc:
             return _error_response(exc)
 

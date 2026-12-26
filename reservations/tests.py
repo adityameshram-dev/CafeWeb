@@ -400,6 +400,44 @@ class ReservationStatusAndCancellationTests(TestCase):
         self.assertEqual(lookup_reservation(res.booking_reference, "0091 9876543210"), res)
         self.assertIsNone(lookup_reservation(res.booking_reference, "abc"))
 
+    def test_update_status_returns_404_when_deleted_concurrently(self):
+        res, _ = create_reservation(
+            customer_name="Ghost",
+            email="ghost@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        res_id = res.pk
+        res.delete()
+        with self.assertRaises(ReservationError) as ctx:
+            update_reservation_status(res, Reservation.Status.CONFIRMED)
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(ctx.exception.http_status, 404)
+        self.assertFalse(Reservation.objects.filter(pk=res_id).exists())
+
+    def test_cancel_returns_404_when_deleted_between_lookup_and_refetch(self):
+        res, _ = create_reservation(
+            customer_name="Vanishing",
+            email="vanish@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(18, 0),
+            number_of_guests=2,
+        )
+        def delete_before_refetch(_table_id):
+            Reservation.objects.filter(pk=res.pk).delete()
+
+        with patch(
+            "reservations.services._lock_table_if_supported",
+            side_effect=delete_before_refetch,
+        ):
+            with self.assertRaises(ReservationError) as ctx:
+                cancel_reservation_by_customer(res.booking_reference, "9876543210")
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(ctx.exception.http_status, 404)
+
 
 class IdempotencyAndConcurrencyTests(TestCase):
     def setUp(self):
@@ -432,10 +470,11 @@ class IdempotencyAndConcurrencyTests(TestCase):
         self.assertEqual(Reservation.objects.count(), 1)
 
     def test_sqlite_lock_retries_and_raises_busy_503(self):
-        with patch(
-            "reservations.services._acquire_write_lock",
+        with patch.object(
+            Reservation.objects,
+            "create",
             side_effect=OperationalError("database is locked"),
-        ) as lock_mock, patch("reservations.services.time_module.sleep"):
+        ) as create_mock, patch("reservations.services.time_module.sleep"):
             with self.assertRaises(ReservationError) as ctx:
                 create_reservation(
                     customer_name="Busy",
@@ -447,7 +486,24 @@ class IdempotencyAndConcurrencyTests(TestCase):
                 )
         self.assertEqual(ctx.exception.code, "busy")
         self.assertEqual(ctx.exception.http_status, 503)
-        self.assertEqual(lock_mock.call_count, 3)
+        self.assertEqual(create_mock.call_count, 3)
+
+    def test_non_unique_integrity_error_is_reraised_not_masked_as_409(self):
+        with patch.object(
+            Reservation.objects,
+            "create",
+            side_effect=IntegrityError("NOT NULL constraint failed: reservations_reservation.customer_name"),
+        ) as create_mock:
+            with self.assertRaises(IntegrityError):
+                create_reservation(
+                    customer_name="BadConstraint",
+                    email="bad@example.com",
+                    phone="9876543210",
+                    booking_date=self.tomorrow,
+                    booking_time=time(12, 0),
+                    number_of_guests=2,
+                )
+        self.assertEqual(create_mock.call_count, 1)
 
     def test_integrity_error_retries_on_booking_reference_collision(self):
         real_create = Reservation.objects.create
@@ -600,6 +656,64 @@ class ReservationAPITests(TestCase):
             format="json",
         )
         self.assertEqual(action_resp.status_code, 409)
+
+    def test_whitespace_idempotency_header_falls_back_to_body_key(self):
+        payload = {
+            "customer_name": "Fallback",
+            "email": "fallback@example.com",
+            "phone": "9876543210",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+            "idempotency_key": "body-fallback-1",
+        }
+        first = self.client_api.post(
+            "/api/reservations/", payload, format="json", HTTP_IDEMPOTENCY_KEY="   "
+        )
+        second = self.client_api.post(
+            "/api/reservations/", payload, format="json", HTTP_IDEMPOTENCY_KEY="  \t "
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["booking_reference"], second.json()["booking_reference"])
+        self.assertEqual(Reservation.objects.count(), 1)
+
+    def test_admin_viewset_update_validates_window_and_capacity(self):
+        self.client_api.force_authenticate(user=self.admin)
+        res, _ = create_reservation(
+            customer_name="Editable",
+            email="edit@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        url = f"/api/reservations/admin/reservations/{res.pk}/"
+
+        # Past date rejected
+        yesterday = timezone.localdate() - timedelta(days=1)
+        r_past = self.client_api.patch(url, {"booking_date": yesterday.isoformat()}, format="json")
+        self.assertEqual(r_past.status_code, 400)
+        self.assertEqual(r_past.json()["code"], "past_datetime")
+
+        # Outside opening hours rejected
+        r_hours = self.client_api.patch(url, {"booking_time": "08:00"}, format="json")
+        self.assertEqual(r_hours.status_code, 400)
+        self.assertEqual(r_hours.json()["code"], "outside_hours")
+
+        # Guests exceeding table capacity rejected
+        r_cap = self.client_api.patch(url, {"number_of_guests": 5}, format="json")
+        self.assertEqual(r_cap.status_code, 400)
+        self.assertEqual(r_cap.json()["code"], "exceeds_capacity")
+
+        # Valid update succeeds
+        r_ok = self.client_api.patch(
+            url, {"booking_time": "14:00", "number_of_guests": 3}, format="json"
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertEqual(r_ok.json()["booking_time"], "14:00:00")
+        self.assertEqual(r_ok.json()["end_time"], "15:30:00")
+        self.assertEqual(r_ok.json()["number_of_guests"], 3)
 
 
 class ReservationWebViewsTests(TestCase):

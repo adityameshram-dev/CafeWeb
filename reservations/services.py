@@ -47,16 +47,6 @@ def _is_sqlite_lock_error(exc: OperationalError) -> bool:
     return "locked" in msg or "busy" in msg
 
 
-def _acquire_write_lock() -> None:
-    """Hook for acquiring a database-level write lock when needed.
-
-    On SQLite outside an existing atomic block, ``_enter_write_transaction``
-    acquires the lock via ``BEGIN IMMEDIATE`` when entering
-    ``transaction.atomic()``. On row-locking engines (PostgreSQL), callers lock
-    the target ``CafeTable`` rows with ``select_for_update().order_by("id")``.
-    """
-
-
 @contextmanager
 def _enter_write_transaction():
     """Enter a write transaction using engine-appropriate locking.
@@ -88,7 +78,6 @@ def _run_with_write_lock(operation):
     for attempt in range(_MAX_LOCK_RETRIES + 1):
         try:
             with _enter_write_transaction():
-                _acquire_write_lock()
                 return operation()
         except OperationalError as exc:
             if not _is_sqlite_lock_error(exc):
@@ -143,14 +132,15 @@ def validate_booking_window(
             http_status=400,
         )
 
-    today = timezone.localdate()
+    now = timezone.localtime()
+    today = now.date()
     if booking_date < today:
         raise ReservationError(
             "Past-date reservations are not allowed.",
             code="past_datetime",
             http_status=400,
         )
-    if booking_date == today and booking_time <= timezone.localtime().time():
+    if booking_date == today and booking_time <= now.time():
         raise ReservationError(
             "Booking time must be in the future.",
             code="past_datetime",
@@ -274,10 +264,11 @@ def create_reservation(
             )
 
         for _ in range(_MAX_CREATE_INTEGRITY_RETRIES):
+            candidate_reference = Reservation.generate_reference()
             try:
                 with transaction.atomic():
                     reservation = Reservation.objects.create(
-                        booking_reference=Reservation.generate_reference(),
+                        booking_reference=candidate_reference,
                         idempotency_key=cleaned_key,
                         customer_name=customer_name,
                         email=email,
@@ -291,11 +282,18 @@ def create_reservation(
                         status=Reservation.Status.PENDING,
                     )
                 return reservation, True
-            except IntegrityError:
+            except IntegrityError as exc:
                 if cleaned_key:
                     existing_after_err = _get_by_idempotency_key(cleaned_key)
                     if existing_after_err is not None:
                         return existing_after_err, False
+                err_msg = str(exc).lower()
+                is_ref_collision = (
+                    "booking_reference" in err_msg
+                    or Reservation.objects.filter(booking_reference=candidate_reference).exists()
+                )
+                if not is_ref_collision:
+                    raise
         raise ReservationError(
             "Could not complete the reservation due to a conflict. Please retry.",
             code="conflict",
@@ -303,6 +301,122 @@ def create_reservation(
         )
 
     return _run_with_write_lock(_create)
+
+
+def update_reservation(reservation_id: int, updates: dict) -> Reservation:
+    allowed_fields = (
+        "customer_name",
+        "email",
+        "phone",
+        "booking_date",
+        "booking_time",
+        "number_of_guests",
+        "special_requests",
+        "status",
+        "table",
+    )
+    filtered = {k: v for k, v in updates.items() if k in allowed_fields}
+
+    if "phone" in filtered:
+        try:
+            filtered["phone"] = normalize_phone(filtered["phone"])
+        except ValidationError as exc:
+            raise ReservationError(exc.messages[0], code="invalid_phone", http_status=400) from exc
+
+    if "status" in filtered and filtered["status"] not in _VALID_STATUSES:
+        raise ReservationError(
+            "Invalid reservation status.",
+            code="invalid_status",
+            http_status=400,
+        )
+
+    def _update():
+        existing = (
+            Reservation.objects.filter(pk=reservation_id)
+            .only("id", "table_id")
+            .first()
+        )
+        if existing is None:
+            raise ReservationError(
+                "Reservation not found.",
+                code="not_found",
+                http_status=404,
+            )
+
+        if connection.vendor != "sqlite":
+            table_ids = {existing.table_id}
+            if "table" in filtered and filtered["table"] is not None:
+                table_ids.add(filtered["table"].pk)
+            list(
+                CafeTable.objects.select_for_update()
+                .filter(pk__in=sorted(table_ids))
+                .order_by("id")
+            )
+
+        current = (
+            Reservation.objects.select_related("table")
+            .filter(pk=reservation_id)
+            .first()
+        )
+        if current is None:
+            raise ReservationError(
+                "Reservation not found.",
+                code="not_found",
+                http_status=404,
+            )
+
+        new_table = filtered.get("table", current.table)
+        new_date = filtered.get("booking_date", current.booking_date)
+        new_time = filtered.get("booking_time", current.booking_time)
+        new_guests = filtered.get("number_of_guests", current.number_of_guests)
+        new_status = filtered.get("status", current.status)
+
+        schedule_changed = (
+            new_date != current.booking_date
+            or new_time != current.booking_time
+            or new_guests != current.number_of_guests
+            or new_table.pk != current.table_id
+        )
+        activating = (
+            current.status != new_status
+            and new_status in Reservation.BLOCKING_STATUSES
+        )
+        new_end_time = current.end_time
+
+        if schedule_changed or activating:
+            cafe = CafeSettings.load()
+            validated_end_time, _ = validate_booking_window(
+                cafe, new_date, new_time, new_guests
+            )
+            if new_guests > new_table.capacity:
+                raise ReservationError(
+                    "Number of guests cannot exceed table capacity.",
+                    code="exceeds_capacity",
+                    http_status=400,
+                )
+            if new_date != current.booking_date or new_time != current.booking_time:
+                new_end_time = validated_end_time
+
+            if new_status in Reservation.BLOCKING_STATUSES and has_table_conflict(
+                new_table.pk,
+                new_date,
+                new_time,
+                new_end_time,
+                exclude_reservation_id=current.pk,
+            ):
+                raise ReservationError(
+                    "Cannot update reservation because the table has an overlapping booking.",
+                    code="conflict",
+                    http_status=409,
+                )
+
+        for attr, value in filtered.items():
+            setattr(current, attr, value)
+        current.end_time = new_end_time
+        current.save()
+        return current
+
+    return _run_with_write_lock(_update)
 
 
 def update_reservation_status(
@@ -318,7 +432,14 @@ def update_reservation_status(
 
     def _update():
         _lock_table_if_supported(reservation.table_id)
-        current = Reservation.objects.select_related("table").get(pk=reservation.pk)
+        try:
+            current = Reservation.objects.select_related("table").get(pk=reservation.pk)
+        except Reservation.DoesNotExist as exc:
+            raise ReservationError(
+                "Reservation not found.",
+                code="not_found",
+                http_status=404,
+            ) from exc
         if current.status == new_status:
             return current, False
 
@@ -424,6 +545,12 @@ def cancel_reservation_by_customer(
             .filter(pk=reservation.pk)
             .first()
         )
+        if reservation is None:
+            raise ReservationError(
+                "Reservation no longer exists.",
+                code="not_found",
+                http_status=404,
+            )
         if reservation.status == Reservation.Status.CANCELLED:
             return reservation, False
         if reservation.status not in Reservation.BLOCKING_STATUSES:
