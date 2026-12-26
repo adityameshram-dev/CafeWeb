@@ -137,8 +137,9 @@ class Command(BaseCommand):
         offers_created = 0
         for offer_data in offers_data:
             name = offer_data.pop("name")
-            _, created = Offer.objects.get_or_create(name=name, defaults=offer_data)
-            offers_created += int(created)
+            if not Offer.objects.filter(name=name).exists():
+                Offer.objects.create(name=name, **offer_data)
+                offers_created += 1
 
         now = timezone.now()
         announcements_data = [
@@ -160,8 +161,9 @@ class Command(BaseCommand):
         announcements_created = 0
         for ann_data in announcements_data:
             title = ann_data.pop("title")
-            _, created = Announcement.objects.get_or_create(title=title, defaults=ann_data)
-            announcements_created += int(created)
+            if not Announcement.objects.filter(title=title).exists():
+                Announcement.objects.create(title=title, **ann_data)
+                announcements_created += 1
 
         tables_created = 0
         for table_number, capacity in DEMO_TABLES:

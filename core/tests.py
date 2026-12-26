@@ -167,3 +167,34 @@ class SeedDemoCommandTests(TestCase):
         self.assertEqual(settings.address, "123 Main St")
         self.assertEqual(settings.phone, "+91 9876543210")
         self.assertEqual(settings.email, "hello@myrealcafe.example")
+
+    def test_seed_demo_handles_existing_duplicate_offers_and_announcements(self):
+        today = timezone.localdate()
+        now = timezone.now()
+        for _ in range(2):
+            Offer.objects.create(
+                name="Morning Brew 15% Off",
+                description="Existing offer",
+                discount_type=Offer.DiscountType.PERCENTAGE,
+                discount_value="15.00",
+                start_date=today,
+                expiry_date=today + timedelta(days=10),
+                is_active=True,
+            )
+            Announcement.objects.create(
+                title="Seasonal Single-Origin Pour Over",
+                message="Existing announcement",
+                publish_at=now - timedelta(hours=1),
+                expiry_at=now + timedelta(days=10),
+                is_active=True,
+            )
+
+        call_command("seed_demo", stdout=StringIO())
+
+        self.assertEqual(Offer.objects.filter(name="Morning Brew 15% Off").count(), 2)
+        self.assertEqual(Offer.objects.count(), 3)
+        self.assertEqual(
+            Announcement.objects.filter(title="Seasonal Single-Origin Pour Over").count(),
+            2,
+        )
+        self.assertEqual(Announcement.objects.count(), 3)
