@@ -6,6 +6,8 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from core.validators import normalize_phone, validate_phone
+
 
 class CafeTable(models.Model):
     table_number = models.CharField(max_length=20, unique=True)
@@ -29,10 +31,20 @@ class Reservation(models.Model):
         CANCELLED = "cancelled", "Cancelled"
         COMPLETED = "completed", "Completed"
 
+    BLOCKING_STATUSES = (Status.PENDING, Status.CONFIRMED)
+    NON_BLOCKING_STATUSES = (Status.REJECTED, Status.CANCELLED, Status.COMPLETED)
+
     booking_reference = models.CharField(max_length=24, unique=True, editable=False)
+    idempotency_key = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        unique=True,
+        db_index=True,
+    )
     customer_name = models.CharField(max_length=150)
     email = models.EmailField()
-    phone = models.CharField(max_length=30)
+    phone = models.CharField(max_length=30, validators=[validate_phone])
     booking_date = models.DateField(db_index=True)
     booking_time = models.TimeField(db_index=True)
     end_time = models.TimeField()
@@ -62,6 +74,9 @@ class Reservation(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "phone" in update_fields:
+            self.phone = normalize_phone(self.phone)
         if not self.booking_reference:
             self.booking_reference = self.generate_reference()
         super().save(*args, **kwargs)
@@ -74,6 +89,11 @@ class Reservation(models.Model):
                 return reference
 
     def clean(self):
+        if self.phone:
+            try:
+                self.phone = normalize_phone(self.phone)
+            except ValidationError as exc:
+                raise ValidationError({"phone": exc.messages})
         today = timezone.localdate()
         if self.booking_date and self.booking_date < today:
             raise ValidationError({"booking_date": "Past-date reservations are not allowed."})

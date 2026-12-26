@@ -27,6 +27,12 @@ from menu.models import Category, MenuItem
 from offers.models import Offer
 from announcements.models import Announcement
 from reservations.models import CafeTable, Reservation
+from reservations.services import (
+    ReservationError,
+    create_reservation,
+    lookup_reservation,
+    update_reservation_status,
+)
 
 
 def health_check(request):
@@ -157,47 +163,30 @@ def reservation(request):
         form = ReservationCreateForm(request.POST)
         if form.is_valid():
             data = form.cleaned_data
-            cafe = context["cafe"]
-            if data["booking_date"] < timezone.localdate():
-                form.add_error("booking_date", "Past-date reservations are not allowed.")
-            elif not cafe.is_open:
-                form.add_error(None, "The cafe is not accepting reservations.")
-            else:
-                from datetime import datetime, timedelta
-                from django.db import OperationalError, transaction
-
-                end_datetime = datetime.combine(data["booking_date"], data["booking_time"]) + timedelta(minutes=cafe.reservation_duration_minutes)
-                end_time = end_datetime.time()
-                if data["booking_time"] < cafe.opening_time or end_time > cafe.closing_time:
-                    form.add_error("booking_time", "Booking must fall within opening hours.")
+            try:
+                created_reservation, _ = create_reservation(
+                    customer_name=data["customer_name"],
+                    email=data["email"],
+                    phone=data["phone"],
+                    booking_date=data["booking_date"],
+                    booking_time=data["booking_time"],
+                    number_of_guests=data["number_of_guests"],
+                    special_requests=data.get("special_requests", ""),
+                )
+            except ReservationError as exc:
+                if exc.code == "invalid_phone":
+                    form.add_error("phone", exc.message)
+                elif exc.code in ("outside_hours", "midnight_overflow"):
+                    form.add_error("booking_time", exc.message)
+                elif exc.code == "past_datetime":
+                    if data["booking_date"] < timezone.localdate():
+                        form.add_error("booking_date", exc.message)
+                    else:
+                        form.add_error("booking_time", exc.message)
                 else:
-                    try:
-                        with transaction.atomic():
-                            table = None
-                            for candidate in CafeTable.objects.select_for_update().filter(is_active=True, capacity__gte=data["number_of_guests"]).order_by("capacity", "table_number"):
-                                conflicts = Reservation.objects.filter(
-                                    table=candidate,
-                                    booking_date=data["booking_date"],
-                                    status__in=[Reservation.Status.PENDING, Reservation.Status.CONFIRMED],
-                                )
-                                has_conflict = any(
-                                    data["booking_time"] < item.end_time and end_time > item.booking_time
-                                    for item in conflicts
-                                )
-                                if not has_conflict:
-                                    table = candidate
-                                    break
-                            if table is None:
-                                form.add_error(None, "No table is available for that date and time.")
-                            else:
-                                reservation = form.save(commit=False)
-                                reservation.table = table
-                                reservation.end_time = end_time
-                                reservation.status = Reservation.Status.PENDING
-                                reservation.save()
-                                context["reservation"] = reservation
-                    except OperationalError:
-                        form.add_error(None, "The booking system is busy. Please retry.")
+                    form.add_error(None, exc.message)
+            else:
+                context["reservation"] = created_reservation
     else:
         form = ReservationCreateForm()
     context["form"] = form
@@ -205,14 +194,14 @@ def reservation(request):
 
 
 def booking_status(request):
-    reservation = None
+    reservation_obj = None
     if request.method == "POST":
-        reference = request.POST.get("reference", "").strip().upper()
-        phone = request.POST.get("phone", "").strip()
-        reservation = Reservation.objects.filter(booking_reference=reference, phone=phone).select_related("table").first()
-        if reservation is None:
+        reference = request.POST.get("reference", "")
+        phone = request.POST.get("phone", "")
+        reservation_obj = lookup_reservation(reference, phone)
+        if reservation_obj is None:
             messages.error(request, "No reservation matched that reference and phone number.")
-    return render(request, "customer/booking_status.html", {**cafe_context(), "reservation": reservation})
+    return render(request, "customer/booking_status.html", {**cafe_context(), "reservation": reservation_obj})
 
 
 @staff_only
@@ -350,12 +339,15 @@ def dashboard_reservations(request):
 
         reservation_obj = get_object_or_404(Reservation, pk=reservation_id)
         new_status = request.POST.get("status")
-        if new_status in valid_statuses:
-            reservation_obj.status = new_status
-            reservation_obj.save(update_fields=("status", "updated_at"))
-            messages.success(request, "Reservation status updated.")
+        try:
+            _, changed = update_reservation_status(reservation_obj, new_status)
+        except ReservationError as exc:
+            messages.error(request, exc.message)
         else:
-            messages.error(request, "Invalid reservation status.")
+            if changed:
+                messages.success(request, "Reservation status updated.")
+            else:
+                messages.info(request, "Reservation status was already set.")
         return redirect(redirect_url)
 
     return render(request, "dashboard/reservations.html", {

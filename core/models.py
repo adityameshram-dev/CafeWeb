@@ -14,6 +14,7 @@ class CafeSettings(models.Model):
     closing_time = models.TimeField(default="22:00")
     is_open = models.BooleanField(default=True)
     reservation_duration_minutes = models.PositiveSmallIntegerField(default=90)
+    cancellation_cutoff_hours = models.PositiveSmallIntegerField(default=2)
     logo = models.ImageField(
         upload_to="cafe/",
         blank=True,
@@ -33,6 +34,10 @@ class CafeSettings(models.Model):
             raise ValidationError({
                 "reservation_duration_minutes": "Duration must be between 15 and 480 minutes."
             })
+        if not 0 <= self.cancellation_cutoff_hours <= 72:
+            raise ValidationError({
+                "cancellation_cutoff_hours": "Cancellation cutoff must be between 0 and 72 hours."
+            })
 
     def save(self, *args, **kwargs):
         self.pk = 1
@@ -40,7 +45,7 @@ class CafeSettings(models.Model):
 
     @classmethod
     def load(cls):
-        return cls.objects.first() or cls.objects.create(pk=1)
+        return cls.objects.get_or_create(pk=1)[0]
 
     def __str__(self):
         return self.name

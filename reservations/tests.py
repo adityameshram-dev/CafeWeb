@@ -1,3 +1,743 @@
-from django.test import TestCase
+from datetime import date, datetime, time, timedelta
+from unittest.mock import patch
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, OperationalError, connection
+from django.db.backends.utils import CursorWrapper
+from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from core.models import CafeSettings
+from core.validators import normalize_phone, validate_phone
+from reservations.models import CafeTable, Reservation
+from reservations.services import (
+    ReservationError,
+    _enter_write_transaction,
+    can_customer_cancel,
+    cancel_reservation_by_customer,
+    create_reservation,
+    find_available_tables,
+    has_table_conflict,
+    lookup_reservation,
+    update_reservation_status,
+    validate_booking_window,
+)
+
+
+def _aware(booking_date: date, booking_time: time):
+    return timezone.make_aware(
+        datetime.combine(booking_date, booking_time),
+        timezone.get_current_timezone(),
+    )
+
+
+class PhoneNormalizationTests(TestCase):
+    def test_valid_indian_and_international_formats_normalize_to_e164(self):
+        cases = [
+            ("+91 98765-43210", "+919876543210"),
+            ("98765 43210", "+919876543210"),
+            ("98765-43210", "+919876543210"),
+            ("919876543210", "+919876543210"),
+            ("0091 9876543210", "+919876543210"),
+            ("09876543210", "+919876543210"),
+            ("(987) 654.3210", "+919876543210"),
+            ("+1 (415) 555-2671", "+14155552671"),
+            ("+44 20 7946 0958", "+442079460958"),
+        ]
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_phone(raw), expected)
+                validate_phone(raw)
+
+    def test_invalid_phone_numbers_are_rejected(self):
+        invalid = [
+            "",
+            "   ",
+            "abc",
+            "12345",
+            "++919876543210",
+            "91+9876543210",
+            "98765-abcd",
+            "1234567890123456",
+            "+1234567890123456",
+            "98765/43210",
+        ]
+        for raw in invalid:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValidationError):
+                    normalize_phone(raw)
+                with self.assertRaises(ValidationError):
+                    validate_phone(raw)
+
+
+class CafeSettingsModelTests(TestCase):
+    def test_load_returns_singleton_with_default_cutoff(self):
+        cafe = CafeSettings.load()
+        self.assertEqual(cafe.pk, 1)
+        self.assertEqual(cafe.cancellation_cutoff_hours, 2)
+        self.assertEqual(CafeSettings.load().pk, cafe.pk)
+
+    def test_cutoff_hours_validation_bounds(self):
+        cafe = CafeSettings.load()
+        cafe.cancellation_cutoff_hours = 0
+        cafe.full_clean()
+        cafe.cancellation_cutoff_hours = 72
+        cafe.full_clean()
+
+        cafe.cancellation_cutoff_hours = 73
+        with self.assertRaises(ValidationError):
+            cafe.full_clean()
+
+
+class ReservationModelPhoneTests(TestCase):
+    def setUp(self):
+        CafeSettings.load()
+        self.table = CafeTable.objects.create(table_number="P1", capacity=4)
+        self.booking_date = timezone.localdate() + timedelta(days=1)
+
+    def test_reservation_save_normalizes_phone(self):
+        res = Reservation.objects.create(
+            table=self.table,
+            customer_name="Norm Test",
+            email="norm@example.com",
+            phone="+91 98765-43210",
+            booking_date=self.booking_date,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+        )
+        res.refresh_from_db()
+        self.assertEqual(res.phone, "+919876543210")
+
+    def test_reservation_clean_and_save_reject_invalid_phone(self):
+        res = Reservation(
+            table=self.table,
+            customer_name="Bad Phone",
+            email="bad@example.com",
+            phone="abc",
+            booking_date=self.booking_date,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+        )
+        with self.assertRaises(ValidationError):
+            res.clean()
+        with self.assertRaises(ValidationError):
+            res.save()
+
+
+class ReservationWindowAndAvailabilityTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.is_open = True
+        self.cafe.save()
+        self.table_small = CafeTable.objects.create(table_number="T1", capacity=2)
+        self.table_large = CafeTable.objects.create(table_number="T2", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+
+    def test_exact_opening_and_closing_boundary_times_allowed(self):
+        end_open, _ = validate_booking_window(self.cafe, self.tomorrow, time(9, 0), 2)
+        self.assertEqual(end_open, time(10, 30))
+
+        end_close, _ = validate_booking_window(self.cafe, self.tomorrow, time(20, 30), 2)
+        self.assertEqual(end_close, time(22, 0))
+
+    def test_outside_opening_hours_rejected(self):
+        with self.assertRaises(ReservationError) as ctx:
+            validate_booking_window(self.cafe, self.tomorrow, time(8, 59), 2)
+        self.assertEqual(ctx.exception.code, "outside_hours")
+        self.assertEqual(ctx.exception.http_status, 400)
+
+        with self.assertRaises(ReservationError) as ctx:
+            validate_booking_window(self.cafe, self.tomorrow, time(20, 31), 2)
+        self.assertEqual(ctx.exception.code, "outside_hours")
+        self.assertEqual(ctx.exception.http_status, 400)
+
+    def test_midnight_rollover_rejected(self):
+        self.cafe.closing_time = time(23, 30)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+
+        with self.assertRaises(ReservationError) as ctx:
+            validate_booking_window(self.cafe, self.tomorrow, time(23, 0), 2)
+        self.assertEqual(ctx.exception.code, "midnight_overflow")
+        self.assertEqual(ctx.exception.http_status, 400)
+
+    def test_past_time_today_rejected(self):
+        today = timezone.localdate()
+        now_dt = _aware(today, time(14, 0))
+        with patch("reservations.services.timezone.now", return_value=now_dt), patch(
+            "reservations.services.timezone.localdate", return_value=today
+        ), patch("reservations.services.timezone.localtime", return_value=now_dt):
+            with self.assertRaises(ReservationError) as ctx:
+                validate_booking_window(self.cafe, today, time(14, 0), 2)
+            self.assertEqual(ctx.exception.code, "past_datetime")
+            self.assertEqual(ctx.exception.http_status, 400)
+
+            with self.assertRaises(ReservationError) as ctx:
+                validate_booking_window(self.cafe, today, time(12, 0), 2)
+            self.assertEqual(ctx.exception.code, "past_datetime")
+
+    def test_back_to_back_reservations_allowed(self):
+        r1, created1 = create_reservation(
+            customer_name="First",
+            email="first@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        r2, created2 = create_reservation(
+            customer_name="Second",
+            email="second@example.com",
+            phone="9876543211",
+            booking_date=self.tomorrow,
+            booking_time=time(13, 30),
+            number_of_guests=2,
+        )
+        self.assertTrue(created1)
+        self.assertTrue(created2)
+        self.assertEqual(r1.table, self.table_small)
+        self.assertEqual(r2.table, self.table_small)
+
+    def test_find_available_tables_uses_single_query(self):
+        create_reservation(
+            customer_name="Busy",
+            email="busy@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        with self.assertNumQueries(1):
+            tables = list(
+                find_available_tables(self.tomorrow, time(12, 30), time(14, 0), 2)
+            )
+        self.assertEqual(tables, [self.table_large])
+
+    def test_blocking_vs_non_blocking_statuses(self):
+        for status in Reservation.NON_BLOCKING_STATUSES:
+            with self.subTest(status=status):
+                Reservation.objects.all().delete()
+                Reservation.objects.create(
+                    table=self.table_small,
+                    customer_name="NonBlocking",
+                    email="nb@example.com",
+                    phone="9876543210",
+                    booking_date=self.tomorrow,
+                    booking_time=time(12, 0),
+                    end_time=time(13, 30),
+                    number_of_guests=2,
+                    status=status,
+                )
+                self.assertFalse(
+                    has_table_conflict(self.table_small.id, self.tomorrow, time(12, 0), time(13, 30))
+                )
+
+        for status in Reservation.BLOCKING_STATUSES:
+            with self.subTest(status=status):
+                Reservation.objects.all().delete()
+                Reservation.objects.create(
+                    table=self.table_small,
+                    customer_name="Blocking",
+                    email="b@example.com",
+                    phone="9876543210",
+                    booking_date=self.tomorrow,
+                    booking_time=time(12, 0),
+                    end_time=time(13, 30),
+                    number_of_guests=2,
+                    status=status,
+                )
+                self.assertTrue(
+                    has_table_conflict(self.table_small.id, self.tomorrow, time(12, 30), time(14, 0))
+                )
+
+
+class ReservationStatusAndCancellationTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.cancellation_cutoff_hours = 2
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="S1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+
+    def test_duplicate_status_update_is_noop(self):
+        res, _ = create_reservation(
+            customer_name="Dup",
+            email="dup@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        updated, changed = update_reservation_status(res, Reservation.Status.PENDING)
+        self.assertFalse(changed)
+        self.assertEqual(updated.status, Reservation.Status.PENDING)
+
+    def test_reactivation_blocked_when_overlapping_and_allowed_when_free(self):
+        for inactive in Reservation.NON_BLOCKING_STATUSES:
+            for target in Reservation.BLOCKING_STATUSES:
+                with self.subTest(from_status=inactive, to_status=target):
+                    Reservation.objects.all().delete()
+                    old = Reservation.objects.create(
+                        table=self.table,
+                        customer_name="Old",
+                        email="old@example.com",
+                        phone="9876543210",
+                        booking_date=self.tomorrow,
+                        booking_time=time(12, 0),
+                        end_time=time(13, 30),
+                        number_of_guests=2,
+                        status=inactive,
+                    )
+                    active = Reservation.objects.create(
+                        table=self.table,
+                        customer_name="Active",
+                        email="active@example.com",
+                        phone="9876543211",
+                        booking_date=self.tomorrow,
+                        booking_time=time(12, 30),
+                        end_time=time(14, 0),
+                        number_of_guests=2,
+                        status=Reservation.Status.CONFIRMED,
+                    )
+                    with self.assertRaises(ReservationError) as ctx:
+                        update_reservation_status(old, target)
+                    self.assertEqual(ctx.exception.code, "conflict")
+                    self.assertEqual(ctx.exception.http_status, 409)
+
+                    active.status = Reservation.Status.CANCELLED
+                    active.save()
+                    updated, changed = update_reservation_status(old, target)
+                    self.assertTrue(changed)
+                    self.assertEqual(updated.status, target)
+
+    def test_cancel_cutoff_exact_before_and_after(self):
+        booking_time = time(18, 0)
+        res, _ = create_reservation(
+            customer_name="CancelMe",
+            email="c@example.com",
+            phone="+91 98765-43210",
+            booking_date=self.tomorrow,
+            booking_time=booking_time,
+            number_of_guests=2,
+        )
+        # 1 second after cutoff -> blocked
+        after_cutoff = _aware(self.tomorrow, time(16, 0, 1))
+        with patch("reservations.services.timezone.now", return_value=after_cutoff):
+            allowed, reason = can_customer_cancel(res, self.cafe)
+            self.assertFalse(allowed)
+            self.assertIn("2 hours", reason)
+            with self.assertRaises(ReservationError) as ctx:
+                cancel_reservation_by_customer(res.booking_reference, "09876543210")
+            self.assertEqual(ctx.exception.code, "cutoff_passed")
+            self.assertEqual(ctx.exception.http_status, 400)
+
+        # At exact cutoff -> allowed
+        exact_cutoff = _aware(self.tomorrow, time(16, 0, 0))
+        with patch("reservations.services.timezone.now", return_value=exact_cutoff):
+            allowed, reason = can_customer_cancel(res, self.cafe)
+            self.assertTrue(allowed)
+            self.assertEqual(reason, "")
+            cancelled, changed = cancel_reservation_by_customer(
+                res.booking_reference.lower(), "98765 43210"
+            )
+            self.assertTrue(changed)
+            self.assertEqual(cancelled.status, Reservation.Status.CANCELLED)
+
+            # Re-cancelling is idempotent no-op
+            again, changed2 = cancel_reservation_by_customer(
+                res.booking_reference, "0091 9876543210"
+            )
+            self.assertFalse(changed2)
+            self.assertEqual(again.status, Reservation.Status.CANCELLED)
+
+    def test_cancel_rejects_non_blocking_statuses_and_invalid_lookup(self):
+        for status in (Reservation.Status.REJECTED, Reservation.Status.COMPLETED):
+            with self.subTest(status=status):
+                res = Reservation.objects.create(
+                    table=self.table,
+                    customer_name="Done",
+                    email="done@example.com",
+                    phone="9876543210",
+                    booking_date=self.tomorrow,
+                    booking_time=time(18, 0),
+                    end_time=time(19, 30),
+                    number_of_guests=2,
+                    status=status,
+                )
+                before_cutoff = _aware(self.tomorrow, time(10, 0))
+                with patch("reservations.services.timezone.now", return_value=before_cutoff):
+                    with self.assertRaises(ReservationError) as ctx:
+                        cancel_reservation_by_customer(res.booking_reference, "9876543210")
+                    self.assertEqual(ctx.exception.code, "invalid_status")
+                    self.assertEqual(ctx.exception.http_status, 400)
+                res.delete()
+
+        with self.assertRaises(ReservationError) as ctx:
+            cancel_reservation_by_customer("CAF-UNKNOWN", "abc")
+        self.assertEqual(ctx.exception.code, "not_found")
+        self.assertEqual(ctx.exception.http_status, 404)
+
+    def test_lookup_reservation_normalizes_phone_and_handles_invalid(self):
+        res, _ = create_reservation(
+            customer_name="Lookup",
+            email="lookup@example.com",
+            phone="+91 98765-43210",
+            booking_date=self.tomorrow,
+            booking_time=time(15, 0),
+            number_of_guests=2,
+        )
+        self.assertEqual(lookup_reservation(res.booking_reference.lower(), "09876543210"), res)
+        self.assertEqual(lookup_reservation(res.booking_reference, "0091 9876543210"), res)
+        self.assertIsNone(lookup_reservation(res.booking_reference, "abc"))
+
+
+class IdempotencyAndConcurrencyTests(TestCase):
+    def setUp(self):
+        CafeSettings.load()
+        self.table = CafeTable.objects.create(table_number="I1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+
+    def test_create_reservation_idempotency_returns_same_record(self):
+        r1, c1 = create_reservation(
+            customer_name="Idem",
+            email="idem@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+            idempotency_key="key-123",
+        )
+        r2, c2 = create_reservation(
+            customer_name="Idem",
+            email="idem@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+            idempotency_key="key-123",
+        )
+        self.assertTrue(c1)
+        self.assertFalse(c2)
+        self.assertEqual(r1.pk, r2.pk)
+        self.assertEqual(Reservation.objects.count(), 1)
+
+    def test_sqlite_lock_retries_and_raises_busy_503(self):
+        with patch(
+            "reservations.services._acquire_write_lock",
+            side_effect=OperationalError("database is locked"),
+        ) as lock_mock, patch("reservations.services.time_module.sleep"):
+            with self.assertRaises(ReservationError) as ctx:
+                create_reservation(
+                    customer_name="Busy",
+                    email="busy@example.com",
+                    phone="9876543210",
+                    booking_date=self.tomorrow,
+                    booking_time=time(12, 0),
+                    number_of_guests=2,
+                )
+        self.assertEqual(ctx.exception.code, "busy")
+        self.assertEqual(ctx.exception.http_status, 503)
+        self.assertEqual(lock_mock.call_count, 3)
+
+    def test_integrity_error_retries_on_booking_reference_collision(self):
+        real_create = Reservation.objects.create
+        calls = {"n": 0}
+
+        def flaky_create(**kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise IntegrityError("UNIQUE constraint failed: booking_reference")
+            return real_create(**kwargs)
+
+        with patch.object(Reservation.objects, "create", side_effect=flaky_create):
+            res, created = create_reservation(
+                customer_name="RetryRef",
+                email="retry@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+            )
+        self.assertTrue(created)
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNotNone(res.pk)
+
+    def test_integrity_error_returns_existing_on_idempotency_race(self):
+        existing = Reservation.objects.create(
+            table=self.table,
+            customer_name="Winner",
+            email="winner@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+            idempotency_key="race-key",
+        )
+        # Simulate pre-check missing the row, then unique constraint firing on create
+        with patch.object(
+            Reservation.objects,
+            "create",
+            side_effect=IntegrityError("UNIQUE constraint failed: idempotency_key"),
+        ), patch(
+            "reservations.services._get_by_idempotency_key",
+            side_effect=[None, None, existing],
+        ):
+            # Make table appear free by using a second table
+            CafeTable.objects.create(table_number="I2", capacity=4)
+            res, created = create_reservation(
+                customer_name="Loser",
+                email="loser@example.com",
+                phone="9876543211",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+                idempotency_key="race-key",
+            )
+        self.assertFalse(created)
+        self.assertEqual(res.pk, existing.pk)
+
+
+class ReservationAPITests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="A1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.client_api = APIClient()
+        self.admin = User.objects.create_superuser(
+            username="admin2", email="admin2@example.com", password="StrongPass!2026"
+        )
+
+    def test_availability_rejects_non_positive_guests(self):
+        for guests in (0, -2):
+            with self.subTest(guests=guests):
+                resp = self.client_api.get(
+                    f"/api/reservations/availability/?date={self.tomorrow.isoformat()}&time=12:00&guests={guests}"
+                )
+                self.assertEqual(resp.status_code, 400)
+
+    def test_api_create_idempotency_header_and_body(self):
+        payload = {
+            "customer_name": "API Idem",
+            "email": "api@example.com",
+            "phone": "+91 98765-43210",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+            "special_requests": "",
+        }
+        first = self.client_api.post(
+            "/api/reservations/", payload, format="json", HTTP_IDEMPOTENCY_KEY="hdr-key-1"
+        )
+        second = self.client_api.post(
+            "/api/reservations/", payload, format="json", HTTP_IDEMPOTENCY_KEY="hdr-key-1"
+        )
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(first.json()["booking_reference"], second.json()["booking_reference"])
+        self.assertEqual(Reservation.objects.count(), 1)
+
+        # Body idempotency_key
+        body_payload = {**payload, "booking_time": "15:00", "idempotency_key": "body-key-1"}
+        third = self.client_api.post("/api/reservations/", body_payload, format="json")
+        fourth = self.client_api.post("/api/reservations/", body_payload, format="json")
+        self.assertEqual(third.status_code, 201)
+        self.assertEqual(fourth.status_code, 200)
+        self.assertEqual(third.json()["booking_reference"], fourth.json()["booking_reference"])
+        self.assertEqual(Reservation.objects.count(), 2)
+
+    def test_admin_viewset_create_returns_201_and_patch_conflict_returns_409(self):
+        self.client_api.force_authenticate(user=self.admin)
+        payload = {
+            "customer_name": "Admin Made",
+            "email": "admin@example.com",
+            "phone": "98765 43210",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+        }
+        created = self.client_api.post("/api/reservations/admin/reservations/", payload, format="json")
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.json()["phone"], "+919876543210")
+
+        # Create a cancelled overlapping booking, then try to PATCH it to confirmed -> 409
+        cancelled = Reservation.objects.create(
+            table=self.table,
+            customer_name="Cancelled",
+            email="cancelled@example.com",
+            phone="9876543211",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 30),
+            end_time=time(14, 0),
+            number_of_guests=2,
+            status=Reservation.Status.CANCELLED,
+        )
+        patch_resp = self.client_api.patch(
+            f"/api/reservations/admin/reservations/{cancelled.pk}/",
+            {"status": Reservation.Status.CONFIRMED},
+            format="json",
+        )
+        self.assertEqual(patch_resp.status_code, 409)
+
+        # Status action also blocks reactivation conflict -> 409
+        action_resp = self.client_api.post(
+            f"/api/reservations/admin/reservations/{cancelled.pk}/status/",
+            {"status": Reservation.Status.CONFIRMED},
+            format="json",
+        )
+        self.assertEqual(action_resp.status_code, 409)
+
+
+class ReservationWebViewsTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(23, 30)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="W1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+        self.staff = User.objects.create_user(
+            username="staff2", password="StrongPass!2026", is_staff=True
+        )
+
+    def test_web_reservation_rejects_midnight_past_time_and_invalid_phone(self):
+        # Midnight overflow
+        resp_mid = self.client.post(
+            "/reservation/",
+            {
+                "customer_name": "Late",
+                "email": "late@example.com",
+                "phone": "9876543210",
+                "booking_date": self.tomorrow.isoformat(),
+                "booking_time": "23:00",
+                "number_of_guests": 2,
+            },
+        )
+        self.assertEqual(resp_mid.status_code, 200)
+        self.assertEqual(Reservation.objects.count(), 0)
+        self.assertContains(resp_mid, "midnight")
+
+        # Past time today
+        today = timezone.localdate()
+        now_dt = _aware(today, time(14, 0))
+        with patch("reservations.services.timezone.now", return_value=now_dt), patch(
+            "reservations.services.timezone.localdate", return_value=today
+        ), patch("reservations.services.timezone.localtime", return_value=now_dt):
+            resp_past = self.client.post(
+                "/reservation/",
+                {
+                    "customer_name": "Past",
+                    "email": "past@example.com",
+                    "phone": "9876543210",
+                    "booking_date": today.isoformat(),
+                    "booking_time": "12:00",
+                    "number_of_guests": 2,
+                },
+            )
+            self.assertEqual(resp_past.status_code, 200)
+            self.assertEqual(Reservation.objects.count(), 0)
+
+        # Invalid phone
+        resp_phone = self.client.post(
+            "/reservation/",
+            {
+                "customer_name": "BadPhone",
+                "email": "bad@example.com",
+                "phone": "abc",
+                "booking_date": self.tomorrow.isoformat(),
+                "booking_time": "12:00",
+                "number_of_guests": 2,
+            },
+        )
+        self.assertEqual(resp_phone.status_code, 200)
+        self.assertEqual(Reservation.objects.count(), 0)
+
+    def test_booking_status_matches_normalized_phone(self):
+        res, _ = create_reservation(
+            customer_name="WebLookup",
+            email="wl@example.com",
+            phone="+91 98765-43210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            number_of_guests=2,
+        )
+        resp = self.client.post(
+            "/booking-status/",
+            {"reference": res.booking_reference.lower(), "phone": "09876543210"},
+        )
+        self.assertEqual(resp.context["reservation"], res)
+        self.assertContains(resp, "Pending")
+        self.assertContains(resp, "Table W1")
+
+    def test_dashboard_reservations_blocks_overlapping_reactivation(self):
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Active",
+            email="active@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+        cancelled = Reservation.objects.create(
+            table=self.table,
+            customer_name="Cancelled",
+            email="cancelled@example.com",
+            phone="9876543211",
+            booking_date=self.tomorrow,
+            booking_time=time(12, 30),
+            end_time=time(14, 0),
+            number_of_guests=2,
+            status=Reservation.Status.CANCELLED,
+        )
+        self.client.force_login(self.staff)
+        resp = self.client.post(
+            f"/dashboard/reservations/?status=cancelled",
+            {"reservation": cancelled.pk, "status": Reservation.Status.CONFIRMED},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("status=cancelled", resp["Location"])
+        followed = self.client.get(resp["Location"])
+        self.assertContains(followed, "alert-danger")
+        cancelled.refresh_from_db()
+        self.assertEqual(cancelled.status, Reservation.Status.CANCELLED)
+
+
+class SqliteImmediateLockTests(TransactionTestCase):
+    def test_enter_write_transaction_emits_begin_immediate_on_sqlite(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific test")
+
+        executed_sql = []
+        original_execute = CursorWrapper.execute
+
+        def spy_execute(cursor_self, sql, params=None):
+            executed_sql.append(sql)
+            return original_execute(cursor_self, sql, params)
+
+        connection.close()
+        with patch.object(CursorWrapper, "execute", spy_execute):
+            with _enter_write_transaction():
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT 1")
+
+        self.assertIn("BEGIN IMMEDIATE", executed_sql)
+        self.assertIsNone(connection.transaction_mode)
+

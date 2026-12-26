@@ -1,6 +1,7 @@
 from django import forms
 
 from .models import CafeSettings
+from .validators import normalize_phone
 from menu.models import Category, MenuItem
 from offers.models import Offer
 from announcements.models import Announcement
@@ -60,3 +61,6 @@ class ReservationCreateForm(forms.ModelForm):
             "booking_date": forms.DateInput(attrs={"type": "date"}),
             "booking_time": forms.TimeInput(attrs={"type": "time"}),
         }
+
+    def clean_phone(self):
+        return normalize_phone(self.cleaned_data["phone"])
