@@ -1,9 +1,9 @@
 import secrets
-from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Q
 from django.utils import timezone
 
 from core.validators import normalize_phone, validate_phone
@@ -71,6 +71,16 @@ class Reservation(models.Model):
                 fields=("table", "booking_date", "booking_time", "end_time"),
                 name="reservation_overlap",
             )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end_time__gt=F("booking_time")),
+                name="reservation_end_after_start",
+            ),
+            models.CheckConstraint(
+                condition=Q(number_of_guests__gte=1),
+                name="reservation_guests_gte_1",
+            ),
         ]
 
     def save(self, *args, **kwargs):

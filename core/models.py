@@ -1,5 +1,6 @@
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q
 from django.core.validators import FileExtensionValidator
 from .validators import validate_image_size
 
@@ -26,6 +27,23 @@ class CafeSettings(models.Model):
     class Meta:
         verbose_name = "Cafe settings"
         verbose_name_plural = "Cafe settings"
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(closing_time__gt=F("opening_time")),
+                name="cafe_closing_after_opening",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    reservation_duration_minutes__gte=15,
+                    reservation_duration_minutes__lte=480,
+                ),
+                name="cafe_duration_range",
+            ),
+            models.CheckConstraint(
+                condition=Q(cancellation_cutoff_hours__lte=72),
+                name="cafe_cutoff_range",
+            ),
+        ]
 
     def clean(self):
         if self.closing_time <= self.opening_time:

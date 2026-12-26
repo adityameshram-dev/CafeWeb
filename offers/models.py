@@ -1,6 +1,7 @@
 from django.core.exceptions import ValidationError
-from django.core.validators import MaxValueValidator, MinValueValidator
+from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Q
 from django.utils import timezone
 
 
@@ -27,6 +28,20 @@ class Offer(models.Model):
         ordering = ("-start_date", "name")
         indexes = [
             models.Index(fields=("is_active", "start_date", "expiry_date"), name="offer_active_dates")
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(expiry_date__gte=F("start_date")),
+                name="offer_expiry_gte_start",
+            ),
+            models.CheckConstraint(
+                condition=Q(discount_value__gte=0),
+                name="offer_discount_non_negative",
+            ),
+            models.CheckConstraint(
+                condition=~Q(discount_type="percentage", discount_value__gt=100),
+                name="offer_percentage_lte_100",
+            ),
         ]
 
     def clean(self):

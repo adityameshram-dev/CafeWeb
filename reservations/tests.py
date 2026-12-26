@@ -1192,3 +1192,109 @@ class EmailNotificationTests(TestCase):
         self.assertTrue(Reservation.objects.filter(pk=res.pk).exists())
         self.assertTrue(any("Failed to send reservation email" in msg for msg in log_ctx.output))
 
+
+class ReservationFilterAndConstraintTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.client_api = APIClient()
+        self.admin = User.objects.create_superuser(
+            username="resfilteradmin",
+            email="resfilteradmin@example.com",
+            password="StrongPass!2026",
+        )
+        self.client_api.force_authenticate(user=self.admin)
+        self.t1 = CafeTable.objects.create(table_number="F1", capacity=4, is_active=True)
+        self.t2 = CafeTable.objects.create(table_number="F2", capacity=4, is_active=False)
+        self.day1 = timezone.localdate() + timedelta(days=1)
+        self.day2 = timezone.localdate() + timedelta(days=2)
+
+        Reservation.objects.create(
+            table=self.t1,
+            customer_name="Confirmed One",
+            email="c1@example.com",
+            phone="9876543210",
+            booking_date=self.day1,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+        Reservation.objects.create(
+            table=self.t1,
+            customer_name="Pending One",
+            email="p1@example.com",
+            phone="9876543211",
+            booking_date=self.day2,
+            booking_time=time(14, 0),
+            end_time=time(15, 30),
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+        Reservation.objects.create(
+            table=self.t2,
+            customer_name="Confirmed Two",
+            email="c2@example.com",
+            phone="9876543212",
+            booking_date=self.day1,
+            booking_time=time(16, 0),
+            end_time=time(17, 30),
+            number_of_guests=3,
+            status=Reservation.Status.CONFIRMED,
+        )
+
+    def test_admin_reservations_filter_by_status_date_and_table(self):
+        r_status = self.client_api.get(
+            "/api/reservations/admin/reservations/?status=confirmed"
+        )
+        self.assertEqual(r_status.status_code, 200)
+        self.assertEqual(r_status.json()["count"], 2)
+
+        r_date = self.client_api.get(
+            f"/api/reservations/admin/reservations/?booking_date={self.day2.isoformat()}"
+        )
+        self.assertEqual(r_date.status_code, 200)
+        self.assertEqual(r_date.json()["count"], 1)
+        self.assertEqual(r_date.json()["results"][0]["customer_name"], "Pending One")
+
+        r_table = self.client_api.get(
+            f"/api/reservations/admin/reservations/?table={self.t2.pk}"
+        )
+        self.assertEqual(r_table.status_code, 200)
+        self.assertEqual(r_table.json()["count"], 1)
+        self.assertEqual(r_table.json()["results"][0]["customer_name"], "Confirmed Two")
+
+    def test_admin_tables_filter_by_is_active(self):
+        resp = self.client_api.get("/api/reservations/admin/tables/?is_active=false")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["count"], 1)
+        self.assertEqual(resp.json()["results"][0]["table_number"], "F2")
+
+    def test_reservation_db_check_constraints_raise_integrity_error(self):
+        from django.db import transaction
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Reservation.objects.create(
+                    table=self.t1,
+                    customer_name="Bad Window",
+                    email="bw@example.com",
+                    phone="+919876543299",
+                    booking_date=self.day1,
+                    booking_time=time(14, 0),
+                    end_time=time(14, 0),
+                    number_of_guests=2,
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                Reservation.objects.create(
+                    table=self.t1,
+                    customer_name="Zero Guests",
+                    email="zg@example.com",
+                    phone="+919876543298",
+                    booking_date=self.day1,
+                    booking_time=time(18, 0),
+                    end_time=time(19, 30),
+                    number_of_guests=0,
+                )
+

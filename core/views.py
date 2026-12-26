@@ -20,6 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import CafeSettings, ContactInquiry
+from .serializers import CafeSettingsSerializer
 from .forms import (
     AnnouncementForm,
     CafeSettingsForm,
@@ -57,46 +58,33 @@ class CafeAPIView(APIView):
 
     def get(self, request):
         cafe = CafeSettings.load()
-        logo = request.build_absolute_uri(cafe.logo.url) if cafe.logo else None
-        return Response({
-            "name": cafe.name,
-            "description": cafe.description,
-            "address": cafe.address,
-            "phone": cafe.phone,
-            "email": cafe.email,
-            "opening_time": cafe.opening_time,
-            "closing_time": cafe.closing_time,
-            "is_open": cafe.is_open,
-            "reservation_duration_minutes": cafe.reservation_duration_minutes,
-            "logo": logo,
-            "map_embed_url": cafe.map_embed_url,
-        })
+        return Response(CafeSettingsSerializer(cafe, context={"request": request}).data)
 
 
 class AdminCafeAPIView(APIView):
     permission_classes = (IsAdminUser,)
 
     def get(self, request):
-        return CafeAPIView().get(request)
+        cafe = CafeSettings.load()
+        return Response(CafeSettingsSerializer(cafe, context={"request": request}).data)
+
+    def _save_settings(self, request, *, partial):
+        cafe = CafeSettings.load()
+        serializer = CafeSettingsSerializer(
+            cafe,
+            data=request.data,
+            partial=partial,
+            context={"request": request},
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
 
     def put(self, request):
-        cafe = CafeSettings.load()
-        allowed = (
-            "name", "description", "address", "phone", "email",
-            "opening_time", "closing_time", "is_open",
-            "reservation_duration_minutes", "map_embed_url",
-        )
-        for field in allowed:
-            if field in request.data:
-                setattr(cafe, field, request.data[field])
-        if "logo" in request.FILES:
-            cafe.logo = request.FILES["logo"]
-        try:
-            cafe.full_clean()
-            cafe.save()
-        except Exception as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response({"detail": "Cafe settings updated."})
+        return self._save_settings(request, partial=False)
+
+    def patch(self, request):
+        return self._save_settings(request, partial=True)
 
 
 def staff_only(view_func):

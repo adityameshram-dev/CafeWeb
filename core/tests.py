@@ -2,7 +2,6 @@ from io import StringIO
 
 from django.core.management import call_command
 from django.test import TestCase, override_settings
-from django.contrib.auth import get_user
 from django.contrib.auth.models import User
 from django.utils import timezone
 from datetime import timedelta
@@ -1096,3 +1095,134 @@ class ContactNotificationTests(TestCase):
                     },
                 )
         self.assertEqual(len(mail.outbox), 0)
+
+
+class CafeSettingsAPIAndConstraintTests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = "09:00"
+        self.cafe.closing_time = "22:00"
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.cancellation_cutoff_hours = 2
+        self.cafe.save()
+        self.client_api = APIClient()
+        self.admin = User.objects.create_superuser(
+            username="cafeadmin",
+            email="cafeadmin@example.com",
+            password="StrongPass!2026",
+        )
+
+    def test_public_and_admin_get_return_serialized_fields(self):
+        pub = self.client_api.get("/api/cafe/")
+        self.assertEqual(pub.status_code, 200)
+        data = pub.json()
+        self.assertEqual(data["cancellation_cutoff_hours"], 2)
+        self.assertIn("updated_at", data)
+        self.assertIsNone(data["logo"])
+
+        self.client_api.force_authenticate(user=self.admin)
+        adm = self.client_api.get("/api/admin/cafe/")
+        self.assertEqual(adm.status_code, 200)
+        self.assertEqual(adm.json()["name"], self.cafe.name)
+        self.assertIn("updated_at", adm.json())
+
+    def test_admin_put_and_patch_validate_times_duration_and_cutoff(self):
+        self.client_api.force_authenticate(user=self.admin)
+
+        bad_times = self.client_api.put(
+            "/api/admin/cafe/",
+            {"opening_time": "22:00", "closing_time": "09:00"},
+            format="json",
+        )
+        self.assertEqual(bad_times.status_code, 400)
+        self.assertIn("closing_time", bad_times.json())
+        self.assertNotIn("ValidationError", bad_times.content.decode())
+
+        bad_patch_time = self.client_api.patch(
+            "/api/admin/cafe/",
+            {"closing_time": "09:00"},
+            format="json",
+        )
+        self.assertEqual(bad_patch_time.status_code, 400)
+        self.assertIn("closing_time", bad_patch_time.json())
+
+        for duration in (10, 481):
+            with self.subTest(duration=duration):
+                resp = self.client_api.patch(
+                    "/api/admin/cafe/",
+                    {"reservation_duration_minutes": duration},
+                    format="json",
+                )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("reservation_duration_minutes", resp.json())
+
+        bad_cutoff = self.client_api.patch(
+            "/api/admin/cafe/",
+            {"cancellation_cutoff_hours": 73},
+            format="json",
+        )
+        self.assertEqual(bad_cutoff.status_code, 400)
+        self.assertIn("cancellation_cutoff_hours", bad_cutoff.json())
+
+        ok = self.client_api.patch(
+            "/api/admin/cafe/",
+            {
+                "name": "Updated Cafe",
+                "reservation_duration_minutes": 120,
+                "cancellation_cutoff_hours": 4,
+            },
+            format="json",
+        )
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json()["name"], "Updated Cafe")
+        self.assertEqual(ok.json()["reservation_duration_minutes"], 120)
+        self.assertEqual(ok.json()["cancellation_cutoff_hours"], 4)
+
+    def test_admin_patch_rejects_invalid_logo_file(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        self.client_api.force_authenticate(user=self.admin)
+        fake_png = SimpleUploadedFile(
+            "bad.png",
+            b"not-really-an-image",
+            content_type="image/png",
+        )
+        resp = self.client_api.patch(
+            "/api/admin/cafe/",
+            {"logo": fake_png},
+            format="multipart",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("logo", resp.json())
+        self.assertNotIn("Traceback", resp.content.decode())
+
+    def test_cafe_settings_db_check_constraints_raise_integrity_error(self):
+        from datetime import time
+        from django.db import IntegrityError, transaction
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                CafeSettings.objects.filter(pk=1).update(
+                    opening_time=time(22, 0),
+                    closing_time=time(9, 0),
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                CafeSettings.objects.filter(pk=1).update(
+                    reservation_duration_minutes=10,
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                CafeSettings.objects.filter(pk=1).update(
+                    reservation_duration_minutes=481,
+                )
+
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                CafeSettings.objects.filter(pk=1).update(
+                    cancellation_cutoff_hours=73,
+                )

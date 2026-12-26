@@ -1,5 +1,6 @@
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import F, Q
 from django.utils import timezone
 
 
@@ -16,6 +17,12 @@ class Announcement(models.Model):
         ordering = ("-publish_at",)
         indexes = [
             models.Index(fields=("is_active", "publish_at", "expiry_at"), name="announcement_active")
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(expiry_at__gt=F("publish_at")),
+                name="announcement_expiry_after_publish",
+            ),
         ]
 
     def clean(self):
