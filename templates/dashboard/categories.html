@@ -1,35 +1,53 @@
 {% extends "dashboard/base.html" %}
+{% block title %}Categories | Cafe Dashboard{% endblock %}
 {% block content %}
-<h1>Category Management</h1>
-<form method="post" class="card p-4 mb-4">
-  {% csrf_token %}
-  {{ form.as_p }}
-  <button class="btn btn-dark">Save category</button>
-</form>
-<div class="table-responsive">
-  <table class="table">
-    <thead>
-      <tr>
-        <th>Name</th>
-        <th>Display Order</th>
-        <th>Active</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for category in categories %}
-      <tr>
-        <td>{{ category.name }}</td>
-        <td>{{ category.display_order }}</td>
-        <td>{{ category.is_active|yesno:"Yes,No" }}</td>
-        <td><a class="btn btn-sm btn-outline-dark" href="{% url 'dashboard_category_edit' category.id %}">Edit</a></td>
-      </tr>
-      {% empty %}
-      <tr>
-        <td colspan="4">No categories yet.</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+<div class="mb-4">
+  <h1 class="h2 fw-bold mb-1">Category Management</h1>
+  <p class="text-muted-warm small mb-0">Organize menu items into ordered sections.</p>
+</div>
+
+<div class="cafe-card p-4 mb-4">
+  <h2 class="h5 fw-bold mb-3">Add Category</h2>
+  <form method="post">
+    {% csrf_token %}
+    {% include "includes/form_fields.html" %}
+    <button class="btn btn-coffee" type="submit">Save category</button>
+  </form>
+</div>
+
+<div class="cafe-card p-4">
+  <h2 class="h5 fw-bold mb-3">All Categories</h2>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle dashboard-table mb-0">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Display Order</th>
+          <th>Active</th>
+          <th class="text-end">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for category in categories %}
+        <tr>
+          <td class="fw-semibold">{{ category.name }}</td>
+          <td>{{ category.display_order }}</td>
+          <td>
+            {% if category.is_active %}
+            <span class="badge text-bg-success rounded-pill">Yes</span>
+            {% else %}
+            <span class="badge text-bg-secondary rounded-pill">No</span>
+            {% endif %}
+          </td>
+          <td class="text-end"><a class="btn btn-sm btn-outline-coffee" href="{% url 'dashboard_category_edit' category.id %}">Edit</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="4" class="text-muted-warm text-center py-4">No categories yet.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

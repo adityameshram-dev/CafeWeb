@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Page Not Found | {{ cafe.name|default:"Cafe" }}{% endblock %}
+{% block content %}
+<main class="container py-5">
+  <div class="row justify-content-center py-5">
+    <div class="col-md-8 col-lg-6">
+      <div class="cafe-card p-5 text-center">
+        <p class="cafe-hero-eyebrow text-muted-warm mb-2">Error 404</p>
+        <h1 class="display-6 fw-bold mb-3">Page not found</h1>
+        <p class="text-muted-warm mb-4">We could not find the page you were looking for. It may have been moved or no longer exists.</p>
+        <div class="d-flex flex-wrap justify-content-center gap-2">
+          <a class="btn btn-coffee" href="{% url 'home' %}">Back to Home</a>
+          <a class="btn btn-outline-coffee" href="{% url 'menu' %}">Browse Menu</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+{% endblock %}

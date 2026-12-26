@@ -1,1 +1,49 @@
-{% extends "base.html" %}{% block content %}<main class="container py-5"><div class="row g-5"><div class="col-lg-7"><h1>About {{ cafe.name }}</h1><p class="lead">{{ cafe.description|default:"Your neighborhood cafe." }}</p></div><div class="col-lg-5"><div class="card p-4"><h4>Visit us</h4><p>{{ cafe.address }}</p><p>{{ cafe.phone }} · {{ cafe.email }}</p></div></div></div></main>{% endblock %}
+{% extends "base.html" %}
+{% block title %}About | {{ cafe.name|default:"Cafe" }}{% endblock %}
+{% block content %}
+<main class="container py-5">
+  <div class="row g-4 g-lg-5 align-items-start">
+    <div class="col-lg-7">
+      <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Our story</p>
+      <h1 class="display-6 fw-bold mb-3">About {{ cafe.name|default:"Cafe" }}</h1>
+      <p class="lead mb-4">{{ cafe.description|default:"Your neighborhood coffee house crafted around thoughtful brewing, comforting plates, and unhurried conversation." }}</p>
+      <div class="cafe-surface p-4 mb-4">
+        <h2 class="h5 fw-bold mb-2">What we care about</h2>
+        <p class="text-muted-warm mb-0">Every cup starts with freshly roasted beans, careful extraction, and a welcoming seat. Whether you are stopping by for a morning espresso or reserving a table for an evening catch-up, we are glad to have you.</p>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-coffee" href="{% url 'reservation' %}">Reserve a Table</a>
+        <a class="btn btn-outline-coffee" href="{% url 'menu' %}">Explore Menu</a>
+      </div>
+    </div>
+    <div class="col-lg-5">
+      <div class="cafe-card p-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <h2 class="h4 fw-bold mb-0">Visit Us</h2>
+          {% if cafe.is_open %}
+          <span class="badge text-bg-success rounded-pill px-3 py-2">Open Now</span>
+          {% else %}
+          <span class="badge text-bg-secondary rounded-pill px-3 py-2">Closed</span>
+          {% endif %}
+        </div>
+        <dl class="mb-0">
+          <dt class="small text-uppercase text-muted-warm">Opening Hours</dt>
+          <dd class="mb-3">{{ cafe.opening_time|time:"H:i" }} &ndash; {{ cafe.closing_time|time:"H:i" }}</dd>
+          {% if cafe.address %}
+          <dt class="small text-uppercase text-muted-warm">Address</dt>
+          <dd class="mb-3">{{ cafe.address }}</dd>
+          {% endif %}
+          {% if cafe.phone %}
+          <dt class="small text-uppercase text-muted-warm">Phone</dt>
+          <dd class="mb-3"><a href="tel:{{ cafe.phone }}">{{ cafe.phone }}</a></dd>
+          {% endif %}
+          {% if cafe.email %}
+          <dt class="small text-uppercase text-muted-warm">Email</dt>
+          <dd class="mb-0"><a href="mailto:{{ cafe.email }}">{{ cafe.email }}</a></dd>
+          {% endif %}
+        </dl>
+      </div>
+    </div>
+  </div>
+</main>
+{% endblock %}

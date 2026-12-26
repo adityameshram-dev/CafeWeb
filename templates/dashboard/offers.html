@@ -1,1 +1,56 @@
-{% extends "dashboard/base.html" %}{% block content %}<h1>Offers</h1><form method="post" class="card p-4 mb-4">{% csrf_token %}{{ form.as_p }}<button class="btn btn-dark">Create offer</button></form><table class="table"><thead><tr><th>Name</th><th>Discount</th><th>Dates</th><th>Active</th><th></th></tr></thead><tbody>{% for offer in offers %}<tr><td>{{ offer.name }}</td><td>{{ offer.discount_value }} {{ offer.discount_type }}</td><td>{{ offer.start_date }} – {{ offer.expiry_date }}</td><td>{{ offer.is_active|yesno:"Yes,No" }}</td><td><a class="btn btn-sm btn-outline-dark" href="{% url 'dashboard_offer_edit' offer.id %}">Edit</a></td></tr>{% endfor %}</tbody></table>{% endblock %}
+{% extends "dashboard/base.html" %}
+{% load cafe_extras %}
+{% block title %}Offers | Cafe Dashboard{% endblock %}
+{% block content %}
+<div class="mb-4">
+  <h1 class="h2 fw-bold mb-1">Offers</h1>
+  <p class="text-muted-warm small mb-0">Create percentage or fixed-amount promotions for your guests.</p>
+</div>
+
+<div class="cafe-card p-4 mb-4">
+  <h2 class="h5 fw-bold mb-3">Create Offer</h2>
+  <form method="post">
+    {% csrf_token %}
+    {% include "includes/form_fields.html" %}
+    <button class="btn btn-coffee" type="submit">Create offer</button>
+  </form>
+</div>
+
+<div class="cafe-card p-4">
+  <h2 class="h5 fw-bold mb-3">All Offers</h2>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle dashboard-table mb-0">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Discount</th>
+          <th>Dates</th>
+          <th>Active</th>
+          <th class="text-end">Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for offer in offers %}
+        <tr>
+          <td class="fw-semibold">{{ offer.name }}</td>
+          <td><span class="badge badge-crema rounded-pill">{{ offer|format_discount }}</span></td>
+          <td class="small">{{ offer.start_date|date:"M j, Y" }} &ndash; {{ offer.expiry_date|date:"M j, Y" }}</td>
+          <td>
+            {% if offer.is_active %}
+            <span class="badge text-bg-success rounded-pill">Yes</span>
+            {% else %}
+            <span class="badge text-bg-secondary rounded-pill">No</span>
+            {% endif %}
+          </td>
+          <td class="text-end"><a class="btn btn-sm btn-outline-coffee" href="{% url 'dashboard_offer_edit' offer.id %}">Edit</a></td>
+        </tr>
+        {% empty %}
+        <tr>
+          <td colspan="5" class="text-muted-warm text-center py-4">No offers yet.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}

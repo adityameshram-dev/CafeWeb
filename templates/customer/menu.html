@@ -1,1 +1,93 @@
-{% extends "base.html" %}{% block content %}<main class="container py-5"><h1>Our Menu</h1><div class="d-flex flex-wrap gap-2 my-4"><a class="btn btn-outline-dark" href="{% url 'menu' %}">All</a>{% for category in categories %}<a class="btn btn-outline-dark" href="?category={{ category.id }}">{{ category.name }}</a>{% endfor %}</div><div class="row g-4">{% for item in items %}<div class="col-md-6 col-lg-4"><div class="card h-100">{% if item.image %}<img class="item-image card-img-top" src="{{ item.image.url }}" alt="{{ item.name }}">{% endif %}<div class="card-body"><h4>{{ item.name }} {% if item.is_featured %}<span class="badge text-bg-warning">Featured</span>{% endif %}</h4><p>{{ item.description }}</p><strong>₹{{ item.price }}</strong>{% if not item.is_available %}<span class="badge text-bg-secondary ms-2">Unavailable</span>{% endif %}</div></div></div>{% empty %}<p>No menu items are available.</p>{% endfor %}</div></main>{% endblock %}
+{% extends "base.html" %}
+{% load cafe_extras %}
+{% block title %}Menu | {{ cafe.name|default:"Cafe" }}{% endblock %}
+{% block content %}
+<main class="container py-5">
+  <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-end gap-3 mb-4">
+    <div>
+      <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Handcrafted daily</p>
+      <h1 class="display-6 fw-bold mb-0">Our Menu</h1>
+    </div>
+    <form method="get" class="d-flex flex-wrap gap-2" role="search">
+      {% if active_category_id %}
+      <input type="hidden" name="category" value="{{ active_category_id }}">
+      {% endif %}
+      <input class="form-control" style="min-width:220px;" type="search" name="q" value="{{ search_query }}" placeholder="Search coffee, food..." aria-label="Search menu">
+      <button class="btn btn-coffee" type="submit">Search</button>
+      {% if search_query or active_category_id %}
+      <a class="btn btn-outline-secondary" href="{% url 'menu' %}">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+
+  <div class="d-flex flex-wrap gap-2 mb-4" aria-label="Menu categories">
+    <a class="category-pill{% if not active_category_id %} active{% endif %}" href="{% url 'menu' %}{% if search_query %}?q={{ search_query|urlencode }}{% endif %}">All</a>
+    {% for category in categories %}
+    <a class="category-pill{% if active_category_id == category.id %} active{% endif %}" href="?category={{ category.id }}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}">{{ category.name }}</a>
+    {% endfor %}
+  </div>
+
+  <div class="row g-4">
+    {% for item in page_obj %}
+    <div class="col-12 col-md-6 col-lg-4">
+      <article class="cafe-card cafe-card-hover h-100 d-flex flex-column">
+        {% if item.image %}
+        <img class="item-image" src="{{ item.image.url }}" alt="{{ item.name }}" loading="lazy">
+        {% else %}
+        <div class="menu-thumb-placeholder" aria-hidden="true">
+          <svg width="48" height="48" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 24h28v14c0 7.7-6.3 14-14 14s-14-6.3-14-14V24z"/>
+            <path d="M42 28h5a5 5 0 0 1 0 10h-5"/>
+            <path d="M22 15c0-3 3-3 3-6M32 15c0-3 3-3 3-6"/>
+          </svg>
+        </div>
+        {% endif %}
+        <div class="p-4 d-flex flex-column flex-grow-1">
+          <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+            <span class="small text-muted-warm">{{ item.category.name }}</span>
+            {% if item.is_featured %}
+            <span class="badge badge-crema rounded-pill">Featured</span>
+            {% endif %}
+          </div>
+          <h2 class="h5 fw-bold mb-2">{{ item.name }}</h2>
+          {% if item.description %}
+          <p class="small text-muted-warm mb-3">{{ item.description }}</p>
+          {% endif %}
+          <div class="mt-auto pt-2">
+            <span class="price-tag fs-5">{{ item.price|format_price }}</span>
+          </div>
+        </div>
+      </article>
+    </div>
+    {% empty %}
+    <div class="col-12">
+      <div class="cafe-surface p-5 text-center">
+        <p class="mb-2 fw-semibold">No menu items matched your selection.</p>
+        <p class="text-muted-warm small mb-3">Try clearing your search or selecting another category.</p>
+        <a class="btn btn-outline-coffee btn-sm" href="{% url 'menu' %}">View Full Menu</a>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  {% if page_obj.has_other_pages %}
+  <nav aria-label="Menu pagination" class="mt-5">
+    <ul class="pagination justify-content-center">
+      {% if page_obj.has_previous %}
+      <li class="page-item">
+        <a class="page-link" href="?page={{ page_obj.previous_page_number }}{% if active_category_id %}&amp;category={{ active_category_id }}{% endif %}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}">Previous</a>
+      </li>
+      {% endif %}
+      <li class="page-item disabled">
+        <span class="page-link">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+      </li>
+      {% if page_obj.has_next %}
+      <li class="page-item">
+        <a class="page-link" href="?page={{ page_obj.next_page_number }}{% if active_category_id %}&amp;category={{ active_category_id }}{% endif %}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}">Next</a>
+      </li>
+      {% endif %}
+    </ul>
+  </nav>
+  {% endif %}
+</main>
+{% endblock %}

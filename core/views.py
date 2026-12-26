@@ -136,16 +136,31 @@ def _parse_positive_int(raw_value):
 def menu(request):
     context = cafe_context()
     raw_category = request.GET.get("category")
+    search_query = request.GET.get("q", "").strip()
     categories = Category.objects.filter(is_active=True)
     items = MenuItem.objects.select_related("category").filter(
         is_available=True,
         category__is_active=True,
     )
+    active_category_id = None
     if raw_category:
         category_id = _parse_positive_int(raw_category)
         if category_id is not None:
             items = items.filter(category_id=category_id)
-    context.update({"categories": categories, "items": items})
+            active_category_id = category_id
+    if search_query:
+        items = items.filter(
+            Q(name__icontains=search_query) | Q(description__icontains=search_query)
+        )
+    paginator = Paginator(items, 12)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    context.update({
+        "categories": categories,
+        "items": page_obj,
+        "page_obj": page_obj,
+        "active_category_id": active_category_id,
+        "search_query": search_query,
+    })
     return render(request, "customer/menu.html", context)
 
 

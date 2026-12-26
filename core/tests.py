@@ -1443,3 +1443,296 @@ class Milestone6SecurityTests(TestCase):
         from django.conf import settings
 
         self.assertFalse(getattr(settings, "SILENCED_SYSTEM_CHECKS", []))
+
+
+class Milestone7UITests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.staff = User.objects.create_user(
+            username="m7staff",
+            password="StrongPass!2026",
+            is_staff=True,
+        )
+        self.category = Category.objects.create(name="Espresso Bar", is_active=True)
+
+    def test_format_price_and_discount_and_status_badge_tags(self):
+        from decimal import Decimal
+        from core.templatetags.cafe_extras import (
+            format_discount,
+            format_price,
+            status_badge_class,
+        )
+
+        self.assertEqual(format_price(Decimal("120.00")), "₹120")
+        self.assertEqual(format_price("125.50"), "₹125.50")
+        self.assertEqual(format_price(Decimal("0.00")), "₹0")
+        self.assertEqual(format_price(None), "")
+        self.assertEqual(format_price("invalid"), "")
+
+        pct_offer = Offer(
+            name="Morning Brew",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value=Decimal("15.00"),
+            start_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=5),
+        )
+        pct_dec_offer = Offer(
+            name="Midday Sip",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value=Decimal("12.50"),
+            start_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=5),
+        )
+        fixed_offer = Offer(
+            name="Flat Off",
+            discount_type=Offer.DiscountType.FIXED,
+            discount_value=Decimal("50.00"),
+            start_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=5),
+        )
+        fixed_dec_offer = Offer(
+            name="Flat Dec Off",
+            discount_type=Offer.DiscountType.FIXED,
+            discount_value=Decimal("50.50"),
+            start_date=timezone.localdate(),
+            expiry_date=timezone.localdate() + timedelta(days=5),
+        )
+        self.assertEqual(format_discount(pct_offer), "15% off")
+        self.assertEqual(format_discount(pct_dec_offer), "12.5% off")
+        self.assertEqual(format_discount(fixed_offer), "₹50 off")
+        self.assertEqual(format_discount(fixed_dec_offer), "₹50.50 off")
+
+        self.assertEqual(status_badge_class("pending"), "text-bg-warning")
+        self.assertEqual(status_badge_class("confirmed"), "text-bg-success")
+        self.assertEqual(status_badge_class("rejected"), "text-bg-danger")
+        self.assertEqual(status_badge_class("cancelled"), "text-bg-secondary")
+        self.assertEqual(status_badge_class("completed"), "text-bg-primary")
+
+    def test_bootstrap_form_mixin_applies_classes_and_skips_hidden(self):
+        from core.forms import (
+            AnnouncementForm,
+            CafeSettingsForm,
+            CafeTableForm,
+            CategoryForm,
+            ContactInquiryForm,
+            MenuItemForm,
+            OfferForm,
+            ReservationCreateForm,
+        )
+
+        # Every one of the 8 forms applies Bootstrap classes
+        for form_cls in (
+            CafeSettingsForm,
+            CategoryForm,
+            MenuItemForm,
+            OfferForm,
+            AnnouncementForm,
+            CafeTableForm,
+            ReservationCreateForm,
+            ContactInquiryForm,
+        ):
+            form = form_cls()
+            for name, field in form.fields.items():
+                classes = field.widget.attrs.get("class", "").split()
+                widget_cls = field.widget.__class__.__name__
+                with self.subTest(form=form_cls.__name__, field=name):
+                    if widget_cls == "HiddenInput":
+                        self.assertNotIn("form-control", classes)
+                        self.assertNotIn("form-select", classes)
+                        self.assertNotIn("form-check-input", classes)
+                    elif widget_cls == "CheckboxInput":
+                        self.assertIn("form-check-input", classes)
+                    elif widget_cls in ("Select", "NullBooleanSelect"):
+                        self.assertIn("form-select", classes)
+                    else:
+                        self.assertIn("form-control", classes)
+
+        # Bound form with errors gets is-invalid class
+        invalid_form = ContactInquiryForm(data={"name": "", "email": "bad"})
+        self.assertFalse(invalid_form.is_valid())
+        self.assertIn("is-invalid", invalid_form.fields["name"].widget.attrs.get("class", "").split())
+        self.assertIn("is-invalid", invalid_form.fields["email"].widget.attrs.get("class", "").split())
+
+    def test_dashboard_tables_wrapped_in_table_responsive(self):
+        import re
+
+        self.client.force_login(self.staff)
+        urls = (
+            "/dashboard/",
+            "/dashboard/categories/",
+            "/dashboard/menu/",
+            "/dashboard/offers/",
+            "/dashboard/announcements/",
+            "/dashboard/tables/",
+            "/dashboard/reservations/",
+            "/dashboard/inquiries/",
+        )
+        for url in urls:
+            with self.subTest(url=url):
+                resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+                html = resp.content.decode("utf-8")
+                table_count = len(re.findall(r"<table\b", html))
+                responsive_count = len(re.findall(r'class="[^"]*\btable-responsive\b[^"]*"', html))
+                self.assertGreaterEqual(table_count, 1)
+                self.assertGreaterEqual(responsive_count, table_count)
+
+    def test_dashboard_index_displays_open_inquiries_kpi(self):
+        from core.models import ContactInquiry
+
+        ContactInquiry.objects.create(
+            name="Alice",
+            email="alice@example.com",
+            subject="Private event",
+            message="Can I book for 20 guests?",
+            is_resolved=False,
+        )
+        ContactInquiry.objects.create(
+            name="Bob",
+            email="bob@example.com",
+            subject="Resolved inquiry",
+            message="Thanks!",
+            is_resolved=True,
+        )
+        self.client.force_login(self.staff)
+        resp = self.client.get("/dashboard/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["open_inquiries"], 1)
+        self.assertContains(resp, "Open Inquiries")
+        html = resp.content.decode("utf-8")
+        self.assertEqual(html.count("kpi-card"), 6)
+
+    def test_menu_search_filters_and_paginates(self):
+        for i in range(15):
+            MenuItem.objects.create(
+                category=self.category,
+                name=f"Brew Item {i:02d}",
+                description="Special roast" if i == 3 else "Classic house blend",
+                price="120.00",
+                is_available=True,
+            )
+
+        resp = self.client.get("/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("page_obj", resp.context)
+        self.assertIn("items", resp.context)
+        self.assertEqual(len(resp.context["page_obj"].object_list), 12)
+        self.assertEqual(resp.context["page_obj"].paginator.num_pages, 2)
+
+        resp_p2 = self.client.get("/menu/?page=2")
+        self.assertEqual(resp_p2.status_code, 200)
+        self.assertEqual(len(resp_p2.context["page_obj"].object_list), 3)
+
+        resp_q = self.client.get("/menu/?q=Special+roast")
+        self.assertEqual(resp_q.status_code, 200)
+        self.assertEqual(resp_q.context["search_query"], "Special roast")
+        self.assertContains(resp_q, "Brew Item 03")
+        self.assertNotContains(resp_q, "Brew Item 00")
+
+        resp_cat = self.client.get(f"/menu/?category={self.category.id}")
+        self.assertEqual(resp_cat.context["active_category_id"], self.category.id)
+
+    def test_home_no_external_unsplash_or_unhashed_fonts(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertNotIn("unsplash.com", html)
+        self.assertNotIn("fonts.googleapis.com", html)
+        self.assertNotIn("fonts.gstatic.com", html)
+        self.assertIn("site.css", html)
+
+    def test_contact_map_iframe_security_attributes(self):
+        safe_url = "https://www.google.com/maps/embed?pb=m7test"
+        CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        resp = self.client.get("/contact/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, f'src="{safe_url}"')
+        self.assertContains(resp, 'title="Cafe location map"')
+        self.assertContains(resp, 'loading="lazy"')
+        self.assertContains(resp, 'referrerpolicy="strict-origin-when-cross-origin"')
+        self.assertContains(resp, 'sandbox="allow-scripts allow-same-origin"')
+        self.assertContains(resp, 'allow="fullscreen"')
+
+    @override_settings(DEBUG=False)
+    def test_custom_404_and_standalone_500_templates(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        resp = self.client.get("/this-page-does-not-exist-m7/")
+        self.assertEqual(resp.status_code, 404)
+        self.assertContains(resp, "Page not found", status_code=404)
+
+        tpl_500 = (Path(settings.BASE_DIR) / "templates" / "500.html").read_text(encoding="utf-8")
+        self.assertNotIn("{% extends", tpl_500)
+        self.assertIn("<html", tpl_500)
+
+    def test_menu_has_no_dead_unavailable_badge(self):
+        MenuItem.objects.create(
+            category=self.category,
+            name="Flat White",
+            price="180.00",
+            is_available=True,
+        )
+        MenuItem.objects.create(
+            category=self.category,
+            name="Sold Out Tea",
+            price="100.00",
+            is_available=False,
+        )
+        resp = self.client.get("/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Flat White")
+        self.assertNotContains(resp, "Unavailable")
+
+    def test_announcements_displays_publish_date(self):
+        publish_at = timezone.now() - timedelta(days=1)
+        expiry_at = timezone.now() + timedelta(days=5)
+        Announcement.objects.create(
+            title="Live Jazz Night",
+            message="Join us this Friday evening.",
+            publish_at=publish_at,
+            expiry_at=expiry_at,
+            is_active=True,
+        )
+        resp = self.client.get("/announcements/")
+        self.assertEqual(resp.status_code, 200)
+        local_pub = timezone.localtime(publish_at)
+        self.assertContains(resp, local_pub.strftime("%b"))
+        self.assertContains(resp, str(local_pub.year))
+
+    def test_base_renders_logo_and_omits_stray_separator(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        CafeSettings.objects.filter(pk=1).update(name="Roast House", address="", phone="", email="")
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        footer = html.split("<footer", 1)[1].split("</footer>", 1)[0]
+        self.assertNotIn("·", footer)
+        self.assertNotIn("&middot;", footer)
+
+        # Tiny 1x1 PNG
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+            b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        cafe = CafeSettings.load()
+        cafe.logo.save("test_logo_m7.png", SimpleUploadedFile("test_logo_m7.png", png_bytes, content_type="image/png"))
+        try:
+            resp_logo = self.client.get("/")
+            self.assertEqual(resp_logo.status_code, 200)
+            self.assertContains(resp_logo, cafe.logo.url)
+        finally:
+            if cafe.logo:
+                cafe.logo.delete(save=True)
+
+    def test_no_safe_filter_in_templates(self):
+        from pathlib import Path
+        from django.conf import settings
+
+        templates_dir = Path(settings.BASE_DIR) / "templates"
+        for tpl in templates_dir.rglob("*.html"):
+            content = tpl.read_text(encoding="utf-8")
+            with self.subTest(template=str(tpl.relative_to(templates_dir))):
+                self.assertNotIn("|safe", content)

@@ -1,56 +1,64 @@
 {% extends "base.html" %}
+{% load cafe_extras %}
+{% block title %}Booking Status | {{ cafe.name|default:"Cafe" }}{% endblock %}
 {% block content %}
 <main class="container py-5">
-  <h1 class="mb-4">Check Booking Status</h1>
+  <div class="mb-4">
+    <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Manage your visit</p>
+    <h1 class="display-6 fw-bold mb-0">Check Booking Status</h1>
+  </div>
   <div class="row g-4">
-    <div class="col-lg-6">
-      <form method="post" action="{% url 'booking_status' %}" class="card p-4">
+    <div class="col-lg-5">
+      <form method="post" action="{% url 'booking_status' %}" class="cafe-card p-4">
         {% csrf_token %}
         <div class="mb-3">
-          <label class="form-label" for="id_lookup_reference">Booking reference</label>
-          <input class="form-control" id="id_lookup_reference" name="reference" value="{{ lookup_reference }}" required>
+          <label class="form-label fw-medium" for="id_lookup_reference">Booking reference</label>
+          <input class="form-control" id="id_lookup_reference" name="reference" value="{{ lookup_reference }}" placeholder="e.g. CAF-AB12CD34" required>
         </div>
         <div class="mb-3">
-          <label class="form-label" for="id_lookup_phone">Phone number</label>
-          <input class="form-control" id="id_lookup_phone" name="phone" value="{{ lookup_phone }}" required>
+          <label class="form-label fw-medium" for="id_lookup_phone">Phone number</label>
+          <input class="form-control" id="id_lookup_phone" name="phone" value="{{ lookup_phone }}" placeholder="Phone used during booking" required>
         </div>
-        <button class="btn btn-coffee" type="submit">Check status</button>
+        <button class="btn btn-coffee w-100" type="submit">Check status</button>
       </form>
     </div>
     {% if reservation %}
-    <div class="col-lg-6">
-      <div class="card p-4">
-        <div class="d-flex justify-content-between align-items-center mb-3">
-          <h3 class="mb-0">{{ reservation.booking_reference }}</h3>
-          <span class="badge {% if reservation.status == 'confirmed' %}bg-success{% elif reservation.status == 'pending' %}bg-warning text-dark{% elif reservation.status == 'cancelled' or reservation.status == 'rejected' %}bg-danger{% else %}bg-secondary{% endif %}">
+    <div class="col-lg-7">
+      <div class="cafe-card p-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+          <h2 class="h4 fw-bold mb-0">{{ reservation.booking_reference }}</h2>
+          <span class="badge {{ reservation.status|status_badge_class }} rounded-pill px-3 py-2">
             {{ reservation.get_status_display }}
           </span>
         </div>
         <dl class="row mb-3">
-          <dt class="col-sm-4">Name</dt>
+          <dt class="col-sm-4 text-muted-warm">Name</dt>
           <dd class="col-sm-8">{{ reservation.customer_name }}</dd>
-          <dt class="col-sm-4">Date</dt>
+          <dt class="col-sm-4 text-muted-warm">Date</dt>
           <dd class="col-sm-8">{{ reservation.booking_date }}</dd>
-          <dt class="col-sm-4">Time</dt>
+          <dt class="col-sm-4 text-muted-warm">Time</dt>
           <dd class="col-sm-8">{{ reservation.booking_time|time:"H:i" }}&ndash;{{ reservation.end_time|time:"H:i" }}</dd>
-          <dt class="col-sm-4">Table</dt>
+          <dt class="col-sm-4 text-muted-warm">Table</dt>
           <dd class="col-sm-8">Table {{ reservation.table.table_number }}</dd>
-          <dt class="col-sm-4">Guests</dt>
+          <dt class="col-sm-4 text-muted-warm">Guests</dt>
           <dd class="col-sm-8">{{ reservation.number_of_guests }} guests</dd>
           {% if reservation.special_requests %}
-          <dt class="col-sm-4">Requests</dt>
+          <dt class="col-sm-4 text-muted-warm">Requests</dt>
           <dd class="col-sm-8">{{ reservation.special_requests }}</dd>
           {% endif %}
         </dl>
         {% if can_cancel %}
-        <form method="post" action="{% url 'booking_cancel' %}" onsubmit="return confirm('Are you sure you want to cancel this reservation?');">
-          {% csrf_token %}
-          <input type="hidden" name="reference" value="{{ lookup_reference|default:reservation.booking_reference }}">
-          <input type="hidden" name="phone" value="{{ lookup_phone }}">
-          <button class="btn btn-outline-danger" type="submit">Cancel Reservation</button>
-        </form>
+        <div class="cafe-surface p-3 mt-3">
+          <p class="small text-muted-warm mb-2">Need to change your plans? You can cancel this booking below.</p>
+          <form method="post" action="{% url 'booking_cancel' %}" onsubmit="return confirm('Are you sure you want to cancel this reservation?');">
+            {% csrf_token %}
+            <input type="hidden" name="reference" value="{{ lookup_reference|default:reservation.booking_reference }}">
+            <input type="hidden" name="phone" value="{{ lookup_phone }}">
+            <button class="btn btn-outline-danger btn-sm" type="submit">Cancel Reservation</button>
+          </form>
+        </div>
         {% elif cancel_reason %}
-        <p class="text-muted small mb-0">{{ cancel_reason }}</p>
+        <p class="text-muted-warm small mb-0 mt-2">{{ cancel_reason }}</p>
         {% endif %}
       </div>
     </div>

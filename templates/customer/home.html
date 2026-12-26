@@ -1,12 +1,119 @@
 {% extends "base.html" %}
+{% load cafe_extras %}
+{% block title %}{{ cafe.name|default:"Cafe" }} | Artisanal Coffee &amp; Warm Hospitality{% endblock %}
 {% block content %}
-<section class="hero d-flex align-items-center text-white">
-  <div class="container py-5"><p class="text-uppercase">Freshly brewed</p><h1 class="display-3 fw-bold">{{ cafe.name }}</h1><p class="lead col-lg-6">{{ cafe.description|default:"Good coffee, comforting food and warm hospitality." }}</p><a class="btn btn-coffee btn-lg mt-2" href="{% url 'reservation' %}">Book a table</a></div>
+<section class="cafe-hero">
+  <div class="container py-5">
+    <div class="col-lg-7">
+      <p class="cafe-hero-eyebrow mb-2">Freshly roasted &amp; brewed daily</p>
+      <h1 class="display-4 fw-bold mb-3">{{ cafe.name|default:"Cafe" }}</h1>
+      <p class="lead mb-4 opacity-90">{{ cafe.description|default:"Good coffee, comforting food, and warm neighborhood hospitality." }}</p>
+      <div class="d-flex flex-wrap gap-2">
+        <a class="btn btn-crema btn-lg px-4" href="{% url 'reservation' %}">Reserve a Table</a>
+        <a class="btn btn-outline-light btn-lg px-4" href="{% url 'menu' %}">View Menu</a>
+      </div>
+    </div>
+  </div>
 </section>
+
+<div class="cafe-hours-strip py-3">
+  <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div class="d-flex align-items-center gap-2">
+      {% if cafe.is_open %}
+      <span class="badge text-bg-success rounded-pill px-3 py-2">Open Now</span>
+      {% else %}
+      <span class="badge text-bg-secondary rounded-pill px-3 py-2">Currently Closed</span>
+      {% endif %}
+      <span class="small text-muted-warm">Hours: <strong class="text-dark">{{ cafe.opening_time|time:"H:i" }} &ndash; {{ cafe.closing_time|time:"H:i" }}</strong></span>
+    </div>
+    {% if cafe.address %}
+    <div class="small text-muted-warm">{{ cafe.address }}</div>
+    {% endif %}
+  </div>
+</div>
+
 <main class="container py-5">
-  {% if announcements %}<div class="alert alert-warning">{% for item in announcements %}<strong>{{ item.title }}</strong>: {{ item.message }}{% if not forloop.last %}<hr>{% endif %}{% endfor %}</div>{% endif %}
-  <h2 class="fw-bold mb-4">Featured dishes</h2>
-  <div class="row g-4">{% for item in featured_items %}<div class="col-md-6 col-lg-3"><div class="card h-100">{% if item.image %}<img class="item-image card-img-top" src="{{ item.image.url }}" alt="{{ item.name }}">{% endif %}<div class="card-body"><h5>{{ item.name }}</h5><p class="small text-muted">{{ item.description|truncatewords:12 }}</p><strong>₹{{ item.price }}</strong></div></div></div>{% empty %}<p>No featured dishes yet.</p>{% endfor %}</div>
-  {% if offers %}<h2 class="fw-bold mt-5 mb-4">Special offers</h2><div class="row g-3">{% for offer in offers %}<div class="col-md-6"><div class="card p-4"><h4>{{ offer.name }}</h4><p>{{ offer.description }}</p><span class="badge text-bg-warning">{{ offer.discount_value }}{% if offer.discount_type == "percentage" %}% off{% else %} fixed off{% endif %}</span></div></div>{% endfor %}</div>{% endif %}
+  {% if announcements %}
+  <section class="cafe-announcement-banner p-4 mb-5" aria-label="Latest announcements">
+    {% for item in announcements %}
+    <div>
+      <strong class="d-inline-block me-1">{{ item.title }}</strong>
+      <span class="text-muted-warm small ms-1">({{ item.publish_at|date:"M j" }})</span>
+      <p class="mb-0 mt-1">{{ item.message }}</p>
+    </div>
+    {% if not forloop.last %}<hr class="my-3">{% endif %}
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  <section class="mb-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
+      <div>
+        <p class="text-uppercase small fw-semibold text-muted-warm mb-1">House favorites</p>
+        <h2 class="fw-bold mb-0">Featured Dishes</h2>
+      </div>
+      <a class="btn btn-outline-coffee btn-sm" href="{% url 'menu' %}">Explore Full Menu</a>
+    </div>
+    <div class="row g-4">
+      {% for item in featured_items %}
+      <div class="col-12 col-sm-6 col-lg-3">
+        <article class="cafe-card cafe-card-hover h-100 d-flex flex-column">
+          {% if item.image %}
+          <img class="item-image" src="{{ item.image.url }}" alt="{{ item.name }}" loading="lazy">
+          {% else %}
+          <div class="menu-thumb-placeholder" aria-hidden="true">
+            <svg width="48" height="48" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 24h28v14c0 7.7-6.3 14-14 14s-14-6.3-14-14V24z"/>
+              <path d="M42 28h5a5 5 0 0 1 0 10h-5"/>
+              <path d="M22 15c0-3 3-3 3-6M32 15c0-3 3-3 3-6"/>
+            </svg>
+          </div>
+          {% endif %}
+          <div class="p-3 d-flex flex-column flex-grow-1">
+            <span class="small text-muted-warm mb-1">{{ item.category.name }}</span>
+            <h3 class="h5 fw-bold mb-2">{{ item.name }}</h3>
+            {% if item.description %}
+            <p class="small text-muted-warm mb-3">{{ item.description|truncatewords:14 }}</p>
+            {% endif %}
+            <div class="mt-auto pt-2 d-flex justify-content-between align-items-center">
+              <span class="price-tag fs-5">{{ item.price|format_price }}</span>
+              <span class="badge badge-crema rounded-pill">Featured</span>
+            </div>
+          </div>
+        </article>
+      </div>
+      {% empty %}
+      <div class="col-12">
+        <div class="cafe-surface p-4 text-center text-muted-warm">No featured dishes yet. Browse our full menu to see what is brewing.</div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  {% if offers %}
+  <section class="mt-5">
+    <div class="d-flex flex-wrap justify-content-between align-items-end gap-2 mb-4">
+      <div>
+        <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Limited time</p>
+        <h2 class="fw-bold mb-0">Special Offers</h2>
+      </div>
+      <a class="btn btn-outline-coffee btn-sm" href="{% url 'offers' %}">View All Offers</a>
+    </div>
+    <div class="row g-4">
+      {% for offer in offers %}
+      <div class="col-12 col-md-6">
+        <article class="cafe-card cafe-card-hover p-4 h-100 d-flex flex-column">
+          <div class="d-flex justify-content-between align-items-start gap-3 mb-2">
+            <h3 class="h4 fw-bold mb-0">{{ offer.name }}</h3>
+            <span class="badge badge-crema rounded-pill px-3 py-2 flex-shrink-0">{{ offer|format_discount }}</span>
+          </div>
+          <p class="text-muted-warm mb-3">{{ offer.description }}</p>
+          <div class="mt-auto small text-muted-warm">Valid through {{ offer.expiry_date|date:"M j, Y" }}</div>
+        </article>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endif %}
 </main>
 {% endblock %}

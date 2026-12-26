@@ -1,16 +1,22 @@
 {% extends "dashboard/base.html" %}
+{% block title %}Cafe Settings | Cafe Dashboard{% endblock %}
 {% block content %}
-<h1>Cafe Settings</h1>
-<p class="text-muted small">Last updated: {{ cafe.updated_at }}</p>
-{% if cafe.logo %}
-<div class="mb-3">
-  <div class="small text-muted mb-1">Current logo:</div>
-  <img src="{{ cafe.logo.url }}" alt="{{ cafe.name }} logo" class="img-thumbnail" style="max-height:120px">
+<div class="mb-4">
+  <h1 class="h2 fw-bold mb-1">Cafe Settings</h1>
+  <p class="text-muted-warm small mb-0">Last updated: {{ cafe.updated_at }}</p>
 </div>
-{% endif %}
-<form method="post" enctype="multipart/form-data" class="card p-4">
-  {% csrf_token %}
-  {{ form.as_p }}
-  <button class="btn btn-dark">Save settings</button>
-</form>
+
+<div class="cafe-card p-4">
+  {% if cafe.logo %}
+  <div class="mb-4">
+    <div class="small text-muted-warm mb-2">Current logo</div>
+    <img src="{{ cafe.logo.url }}" alt="{{ cafe.name }} logo" class="img-thumbnail" style="max-height:120px">
+  </div>
+  {% endif %}
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {% include "includes/form_fields.html" %}
+    <button class="btn btn-coffee" type="submit">Save settings</button>
+  </form>
+</div>
 {% endblock %}

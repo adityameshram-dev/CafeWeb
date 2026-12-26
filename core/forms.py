@@ -8,7 +8,35 @@ from announcements.models import Announcement
 from reservations.models import CafeTable, Reservation
 
 
-class CafeSettingsForm(forms.ModelForm):
+class BootstrapFormMixin:
+    def _apply_bootstrap_classes(self):
+        for name, field in self.fields.items():
+            widget = field.widget
+            if isinstance(widget, forms.HiddenInput):
+                continue
+            existing = widget.attrs.get("class", "").split()
+            if isinstance(widget, forms.CheckboxInput):
+                base_class = "form-check-input"
+            elif isinstance(widget, (forms.Select, forms.NullBooleanSelect)):
+                base_class = "form-select"
+            else:
+                base_class = "form-control"
+            if base_class not in existing:
+                existing.append(base_class)
+            if self.is_bound and name in self.errors and "is-invalid" not in existing:
+                existing.append("is-invalid")
+            widget.attrs["class"] = " ".join(existing)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._apply_bootstrap_classes()
+
+    def full_clean(self):
+        super().full_clean()
+        self._apply_bootstrap_classes()
+
+
+class CafeSettingsForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = CafeSettings
         fields = (
@@ -24,26 +52,26 @@ class CafeSettingsForm(forms.ModelForm):
         return url
 
 
-class CategoryForm(forms.ModelForm):
+class CategoryForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Category
         fields = ("name", "description", "display_order", "is_active")
 
 
-class MenuItemForm(forms.ModelForm):
+class MenuItemForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = MenuItem
         fields = ("category", "name", "description", "price", "image", "is_available", "is_featured")
 
 
-class OfferForm(forms.ModelForm):
+class OfferForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Offer
         fields = ("name", "description", "discount_type", "discount_value", "start_date", "expiry_date", "is_active")
         widgets = {"start_date": forms.DateInput(attrs={"type": "date"}), "expiry_date": forms.DateInput(attrs={"type": "date"})}
 
 
-class AnnouncementForm(forms.ModelForm):
+class AnnouncementForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Announcement
         fields = ("title", "message", "publish_at", "expiry_at", "is_active")
@@ -53,13 +81,13 @@ class AnnouncementForm(forms.ModelForm):
         }
 
 
-class CafeTableForm(forms.ModelForm):
+class CafeTableForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = CafeTable
         fields = ("table_number", "capacity", "is_active")
 
 
-class ReservationCreateForm(forms.ModelForm):
+class ReservationCreateForm(BootstrapFormMixin, forms.ModelForm):
     idempotency_key = forms.CharField(
         max_length=64,
         required=False,
@@ -78,7 +106,7 @@ class ReservationCreateForm(forms.ModelForm):
         return normalize_phone(self.cleaned_data["phone"])
 
 
-class ContactInquiryForm(forms.ModelForm):
+class ContactInquiryForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = ContactInquiry
         fields = ("name", "email", "phone", "subject", "message")

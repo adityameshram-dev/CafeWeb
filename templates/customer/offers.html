@@ -1,1 +1,35 @@
-{% extends "base.html" %}{% block content %}<main class="container py-5"><h1>Special Offers</h1><div class="row g-4 mt-2">{% for offer in offers %}<div class="col-md-6"><div class="card p-4 h-100"><h3>{{ offer.name }}</h3><p>{{ offer.description }}</p><strong>{{ offer.discount_value }}{% if offer.discount_type == "percentage" %}% off{% else %} fixed off{% endif %}</strong><p class="small mt-3">Valid: {{ offer.start_date }} to {{ offer.expiry_date }}</p></div></div>{% empty %}<p>No active offers.</p>{% endfor %}</div></main>{% endblock %}
+{% extends "base.html" %}
+{% load cafe_extras %}
+{% block title %}Special Offers | {{ cafe.name|default:"Cafe" }}{% endblock %}
+{% block content %}
+<main class="container py-5">
+  <div class="mb-4">
+    <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Seasonal savings</p>
+    <h1 class="display-6 fw-bold mb-0">Special Offers</h1>
+  </div>
+  <div class="row g-4">
+    {% for offer in offers %}
+    <div class="col-12 col-md-6">
+      <article class="cafe-card cafe-card-hover p-4 h-100 d-flex flex-column">
+        <div class="d-flex justify-content-between align-items-start gap-3 mb-2">
+          <h2 class="h4 fw-bold mb-0">{{ offer.name }}</h2>
+          <span class="badge badge-crema rounded-pill px-3 py-2 flex-shrink-0">{{ offer|format_discount }}</span>
+        </div>
+        {% if offer.description %}
+        <p class="text-muted-warm mb-3">{{ offer.description }}</p>
+        {% endif %}
+        <p class="small text-muted-warm mt-auto mb-0">
+          Valid: {{ offer.start_date|date:"M j, Y" }} &ndash; {{ offer.expiry_date|date:"M j, Y" }}
+        </p>
+      </article>
+    </div>
+    {% empty %}
+    <div class="col-12">
+      <div class="cafe-surface p-5 text-center text-muted-warm">
+        No active offers right now. Check back soon for seasonal specials.
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</main>
+{% endblock %}

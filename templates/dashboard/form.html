@@ -1,1 +1,21 @@
-{% extends "dashboard/base.html" %}{% block content %}<h1>{{ title }}</h1><form method="post" enctype="multipart/form-data" class="card p-4">{% csrf_token %}{{ form.as_p }}<button class="btn btn-dark">Save</button>{% if object %}<button class="btn btn-danger float-end" type="submit" name="delete" value="1" onclick="return confirm('Delete this {{ title|lower }}?')">Delete</button>{% endif %}</form>{% endblock %}
+{% extends "dashboard/base.html" %}
+{% block title %}Edit {{ title }} | Cafe Dashboard{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+  <h1 class="h2 fw-bold mb-0">{{ title }}</h1>
+  <a class="btn btn-outline-secondary btn-sm" href="{% url 'dashboard' %}">&larr; Dashboard</a>
+</div>
+
+<div class="cafe-card p-4">
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    {% include "includes/form_fields.html" %}
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 pt-2">
+      <button class="btn btn-coffee" type="submit">Save</button>
+      {% if object %}
+      <button class="btn btn-outline-danger" type="submit" name="delete" value="1" onclick="return confirm('Delete this {{ title|lower }}?')">Delete</button>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Artisanal coffee house geometric background">
+  <defs>
+    <linearGradient id="espressoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1b110d"/>
+      <stop offset="52%" stop-color="#2e1d15"/>
+      <stop offset="100%" stop-color="#4d301d"/>
+    </linearGradient>
+    <radialGradient id="cremaGlow" cx="76%" cy="38%" r="48%">
+      <stop offset="0%" stop-color="#c9975b" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#8b5a2b" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#231712" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="warmCorner" cx="12%" cy="85%" r="42%">
+      <stop offset="0%" stop-color="#c9975b" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#231712" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1600" height="900" fill="url(#espressoGrad)"/>
+  <rect width="1600" height="900" fill="url(#cremaGlow)"/>
+  <rect width="1600" height="900" fill="url(#warmCorner)"/>
+
+  <!-- Subtle architectural arches -->
+  <g fill="none" stroke="#c9975b" stroke-opacity="0.14" stroke-width="1.5">
+    <path d="M 960 900 L 960 360 A 260 260 0 0 1 1480 360 L 1480 900"/>
+    <path d="M 1010 900 L 1010 385 A 210 210 0 0 1 1430 385 L 1430 900" stroke-opacity="0.10"/>
+    <circle cx="1220" cy="400" r="320" stroke-opacity="0.08"/>
+    <circle cx="1220" cy="400" r="400" stroke-opacity="0.05"/>
+  </g>
+
+  <!-- Minimalist coffee cup & steam silhouette -->
+  <g transform="translate(1090, 290)" opacity="0.24">
+    <!-- Steam curves -->
+    <path d="M 95 -20 C 75 -65, 125 -95, 100 -140" fill="none" stroke="#e8c89e" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 145 -10 C 125 -60, 175 -100, 150 -150" fill="none" stroke="#e8c89e" stroke-width="5" stroke-linecap="round"/>
+    <path d="M 195 -22 C 178 -62, 222 -92, 200 -132" fill="none" stroke="#e8c89e" stroke-width="4" stroke-linecap="round"/>
+    <!-- Cup body -->
+    <path d="M 40 20 H 250 V 145 C 250 220, 202 268, 145 268 C 88 268, 40 220, 40 145 Z" fill="#c9975b" fill-opacity="0.18" stroke="#e8c89e" stroke-width="4"/>
+    <!-- Cup rim -->
+    <ellipse cx="145" cy="20" rx="105" ry="18" fill="#5c3a21" fill-opacity="0.45" stroke="#e8c89e" stroke-width="3"/>
+    <!-- Handle -->
+    <path d="M 250 65 C 318 65, 318 175, 240 175" fill="none" stroke="#e8c89e" stroke-width="10" stroke-linecap="round"/>
+    <!-- Saucer -->
+    <ellipse cx="145" cy="282" rx="158" ry="20" fill="#c9975b" fill-opacity="0.16" stroke="#e8c89e" stroke-width="3"/>
+  </g>
+
+  <!-- Botanical coffee leaves & beans -->
+  <g fill="#c9975b" fill-opacity="0.12" stroke="#e8c89e" stroke-opacity="0.20" stroke-width="1.5">
+    <path d="M 880 760 C 930 700, 1020 690, 1080 740 C 1020 790, 935 805, 880 760 Z"/>
+    <path d="M 880 760 C 960 750, 1025 745, 1080 740" fill="none"/>
+    <path d="M 1420 140 C 1465 95, 1535 90, 1575 125 C 1535 165, 1465 172, 1420 140 Z"/>
+    <path d="M 1420 140 C 1480 132, 1530 128, 1575 125" fill="none"/>
+    <ellipse cx="940" cy="180" rx="28" ry="18" transform="rotate(-28 940 180)"/>
+    <path d="M 920 190 C 932 178, 948 182, 960 170" fill="none"/>
+    <ellipse cx="1510" cy="700" rx="34" ry="22" transform="rotate(24 1510 700)"/>
+    <path d="M 1486 689 C 1502 699, 1518 701, 1534 711" fill="none"/>
+  </g>
+
+  <!-- Fine horizontal grain accent lines -->
+  <g stroke="#e8c89e" stroke-opacity="0.06" stroke-width="1">
+    <line x1="0" y1="840" x2="1600" y2="840"/>
+    <line x1="0" y1="854" x2="1600" y2="854"/>
+  </g>
+</svg>

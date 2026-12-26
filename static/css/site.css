@@ -1,0 +1,495 @@
+/* Warm Artisanal Coffee-House Design System */
+:root {
+  --espresso: #231712;
+  --roast: #5c3a21;
+  --roast-hover: #472c18;
+  --crema: #c9975b;
+  --crema-soft: rgba(201, 151, 91, 0.16);
+  --cream: #f7f1e8;
+  --oat: #efe5d6;
+  --card-bg: #fffdf9;
+  --ink: #2b211b;
+  --muted: #6e5d52;
+  --border-warm: rgba(92, 58, 33, 0.12);
+  --shadow-soft: 0 10px 28px rgba(35, 23, 18, 0.07);
+  --shadow-hover: 0 14px 34px rgba(35, 23, 18, 0.12);
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+
+body {
+  background-color: var(--cream);
+  color: var(--ink);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.6;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+main {
+  flex: 1 0 auto;
+}
+
+h1,
+h2,
+.brand-font {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  letter-spacing: -0.01em;
+}
+
+a {
+  color: var(--roast);
+}
+
+a:hover {
+  color: var(--roast-hover);
+}
+
+/* Navbar */
+.cafe-navbar {
+  background-color: rgba(35, 23, 18, 0.96);
+  border-bottom: 1px solid rgba(201, 151, 91, 0.25);
+  backdrop-filter: blur(8px);
+}
+
+.cafe-navbar .navbar-brand {
+  color: var(--cream);
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  font-size: 1.35rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.cafe-navbar .navbar-brand:hover,
+.cafe-navbar .navbar-brand:focus {
+  color: #fff;
+}
+
+.cafe-logo-thumb {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(201, 151, 91, 0.45);
+  background: var(--cream);
+}
+
+.cafe-navbar .nav-link {
+  color: rgba(247, 241, 232, 0.85);
+  font-weight: 500;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.5rem;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.cafe-navbar .nav-link:hover,
+.cafe-navbar .nav-link:focus {
+  color: #fff;
+  background-color: rgba(201, 151, 91, 0.14);
+}
+
+.cafe-navbar .nav-link.active {
+  color: #fff;
+  background-color: rgba(201, 151, 91, 0.22);
+}
+
+/* Buttons */
+.btn-coffee {
+  background-color: var(--roast);
+  border-color: var(--roast);
+  color: var(--cream);
+  font-weight: 600;
+  border-radius: 0.65rem;
+  padding: 0.55rem 1.2rem;
+  transition: background-color 0.18s ease, border-color 0.18s ease,
+    transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.btn-coffee:hover,
+.btn-coffee:active {
+  background-color: var(--roast-hover);
+  border-color: var(--roast-hover);
+  color: #fff;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(92, 58, 33, 0.24);
+}
+
+.btn-coffee:focus-visible {
+  background-color: var(--roast-hover);
+  border-color: var(--crema);
+  color: #fff;
+  box-shadow: 0 0 0 0.25rem rgba(201, 151, 91, 0.45);
+}
+
+.btn-outline-coffee {
+  background-color: transparent;
+  border: 1.5px solid var(--roast);
+  color: var(--roast);
+  font-weight: 600;
+  border-radius: 0.65rem;
+  padding: 0.5rem 1.1rem;
+  transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.btn-outline-coffee:hover,
+.btn-outline-coffee.active,
+.btn-outline-coffee:focus-visible {
+  background-color: var(--roast);
+  border-color: var(--roast);
+  color: var(--cream);
+}
+
+.btn-crema {
+  background-color: var(--crema);
+  border-color: var(--crema);
+  color: var(--espresso);
+  font-weight: 600;
+  border-radius: 0.65rem;
+}
+
+.btn-crema:hover,
+.btn-crema:focus-visible {
+  background-color: #d7aa72;
+  border-color: #d7aa72;
+  color: var(--espresso);
+}
+
+/* Hero */
+.cafe-hero {
+  background: linear-gradient(
+      115deg,
+      rgba(27, 17, 13, 0.88) 0%,
+      rgba(35, 23, 18, 0.72) 55%,
+      rgba(92, 58, 33, 0.45) 100%
+    ),
+    url("../images/hero-cafe.svg") center / cover no-repeat;
+  min-height: 460px;
+  display: flex;
+  align-items: center;
+  color: var(--cream);
+  position: relative;
+}
+
+.cafe-hero-eyebrow {
+  color: #e6c396;
+  font-size: 0.8rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+@media (max-width: 767.98px) {
+  .cafe-hero {
+    min-height: 360px;
+  }
+}
+
+/* Surfaces & Cards */
+.cafe-surface {
+  background-color: var(--oat);
+  border: 1px solid var(--border-warm);
+  border-radius: 1rem;
+}
+
+.cafe-card {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-warm);
+  border-radius: 1rem;
+  box-shadow: var(--shadow-soft);
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  overflow: hidden;
+}
+
+.cafe-card-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-hover);
+}
+
+.cafe-announcement-banner {
+  background-color: var(--oat);
+  border: 1px solid rgba(201, 151, 91, 0.45);
+  border-left: 4px solid var(--crema);
+  border-radius: 0.85rem;
+  color: var(--ink);
+}
+
+.cafe-hours-strip {
+  background-color: var(--card-bg);
+  border-bottom: 1px solid var(--border-warm);
+}
+
+.item-image {
+  width: 100%;
+  height: 210px;
+  object-fit: cover;
+  display: block;
+}
+
+.menu-thumb-placeholder {
+  width: 100%;
+  height: 210px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, var(--oat) 0%, #e4d2b8 100%);
+  color: var(--roast);
+  border-bottom: 1px solid var(--border-warm);
+}
+
+.text-muted-warm {
+  color: var(--muted) !important;
+}
+
+.badge-crema {
+  background-color: var(--crema-soft);
+  color: var(--roast);
+  border: 1px solid rgba(201, 151, 91, 0.45);
+  font-weight: 600;
+}
+
+.badge-status-pending {
+  background-color: #fff3cd;
+  color: #664d03;
+}
+
+.badge-status-confirmed {
+  background-color: #d1e7dd;
+  color: #0f5132;
+}
+
+.badge-status-rejected {
+  background-color: #f8d7da;
+  color: #842029;
+}
+
+.badge-status-cancelled {
+  background-color: #e2e3e5;
+  color: #41464b;
+}
+
+.badge-status-completed {
+  background-color: #cfe2ff;
+  color: #084298;
+}
+
+.price-tag {
+  color: var(--roast);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Forms */
+.form-control:focus,
+.form-select:focus {
+  border-color: var(--crema);
+  box-shadow: 0 0 0 0.22rem rgba(201, 151, 91, 0.28);
+}
+
+/* Category Pills */
+.category-pill {
+  border-radius: 999px;
+  padding: 0.4rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  text-decoration: none;
+  border: 1px solid var(--border-warm);
+  background-color: var(--card-bg);
+  color: var(--ink);
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.category-pill:hover {
+  border-color: var(--roast);
+  color: var(--roast);
+}
+
+.category-pill.active {
+  background-color: var(--roast);
+  border-color: var(--roast);
+  color: var(--cream);
+}
+
+/* Pagination */
+.pagination .page-link {
+  color: var(--roast);
+  border-color: var(--border-warm);
+  background-color: var(--card-bg);
+}
+
+.pagination .page-link:hover {
+  background-color: var(--oat);
+  color: var(--espresso);
+}
+
+.pagination .page-item.active .page-link {
+  background-color: var(--roast);
+  border-color: var(--roast);
+  color: var(--cream);
+}
+
+/* Footer */
+.cafe-footer {
+  background-color: var(--espresso);
+  color: rgba(247, 241, 232, 0.85);
+  border-top: 2px solid rgba(201, 151, 91, 0.35);
+}
+
+.cafe-footer a {
+  color: rgba(247, 241, 232, 0.9);
+  text-decoration: none;
+}
+
+.cafe-footer a:hover {
+  color: #e6c396;
+}
+
+.footer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+  align-items: center;
+}
+
+/* Dashboard */
+.dashboard-body {
+  background-color: var(--cream);
+  color: var(--ink);
+  min-height: 100vh;
+}
+
+.dashboard-topbar {
+  background-color: var(--espresso);
+  border-bottom: 1px solid rgba(201, 151, 91, 0.28);
+}
+
+.dashboard-sidebar {
+  background-color: var(--espresso);
+  color: var(--cream);
+  min-height: 100vh;
+  position: sticky;
+  top: 0;
+  width: 248px;
+  flex: 0 0 248px;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid rgba(201, 151, 91, 0.2);
+}
+
+.dashboard-offcanvas {
+  background-color: var(--espresso);
+  color: var(--cream);
+  max-width: 280px;
+}
+
+.dashboard-nav-link {
+  color: rgba(247, 241, 232, 0.82);
+  text-decoration: none;
+  display: block;
+  padding: 0.62rem 0.95rem;
+  border-radius: 0.45rem;
+  border-left: 3px solid transparent;
+  font-weight: 500;
+  margin-bottom: 0.15rem;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.dashboard-nav-link:hover,
+.dashboard-nav-link:focus {
+  background-color: rgba(201, 151, 91, 0.14);
+  color: #fff;
+}
+
+.dashboard-nav-link.active {
+  background-color: rgba(201, 151, 91, 0.2);
+  border-left-color: var(--crema);
+  color: #fff;
+}
+
+.dashboard-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kpi-card {
+  background-color: var(--card-bg);
+  border: 1px solid var(--border-warm);
+  border-top: 3px solid var(--crema);
+  border-radius: 0.95rem;
+  box-shadow: var(--shadow-soft);
+  padding: 1.25rem;
+  height: 100%;
+}
+
+.kpi-value {
+  font-variant-numeric: tabular-nums;
+  font-size: 2rem;
+  font-weight: 700;
+  color: var(--espresso);
+  line-height: 1.15;
+}
+
+.kpi-label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+
+.dashboard-table th {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background-color: var(--oat);
+  border-bottom-color: var(--border-warm);
+  white-space: nowrap;
+}
+
+.dashboard-table td {
+  border-bottom-color: var(--border-warm);
+}
+
+.login-shell {
+  min-height: 100vh;
+  background: linear-gradient(135deg, var(--espresso) 0%, #3a2419 52%, var(--roast) 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.login-card {
+  background-color: var(--card-bg);
+  border: 1px solid rgba(201, 151, 91, 0.35);
+  border-radius: 1.15rem;
+  box-shadow: 0 22px 48px rgba(15, 10, 8, 0.38);
+  max-width: 430px;
+  width: 100%;
+}
+
+/* Status pills inside customer nav pills */
+.nav-pills .nav-link {
+  color: var(--roast);
+}
+
+.nav-pills .nav-link.active {
+  background-color: var(--roast);
+  color: var(--cream);
+}
+
+/* Mobile overflow guard */
+@media (max-width: 575.98px) {
+  .cafe-card {
+    border-radius: 0.85rem;
+  }
+
+  .kpi-value {
+    font-size: 1.65rem;
+  }
+}

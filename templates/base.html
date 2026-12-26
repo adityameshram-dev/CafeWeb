@@ -1,42 +1,90 @@
-<!doctype html>
+{% load static %}<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{% block meta_description %}{{ cafe.description|default:'Artisanal coffee, comforting food, and warm table-side hospitality.'|truncatechars:155 }}{% endblock %}">
+  <meta property="og:title" content="{% block og_title %}{{ cafe.name|default:'Cafe' }}{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}{{ cafe.description|default:'Artisanal coffee, comforting food, and warm table-side hospitality.'|truncatechars:155 }}{% endblock %}">
+  <meta property="og:type" content="website">
   <title>{% block title %}{{ cafe.name|default:"Cafe" }}{% endblock %}</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23231712'/%3E%3Cpath d='M16 24h26v13c0 7-5.5 13-13 13s-13-6-13-13V24zm26 4h4c3.5 0 6 2.5 6 6s-2.5 6-6 6h-4' fill='none' stroke='%23c9975b' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M23 15c0-3 3-3 3-6m8 6c0-3 3-3 3-6' fill='none' stroke='%23f7f1e8' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YctnYmDr5pNlyT2bRjXh0JMhjY6hW+ALEwIH" crossorigin="anonymous">
-  <style>
-    :root { --coffee:#6f4e37; --cream:#f8f3ed; --dark:#241913; }
-    body { background:var(--cream); color:var(--dark); }
-    .navbar,.btn-coffee { background:var(--coffee)!important; }
-    .navbar a,.btn-coffee { color:#fff!important; }
-    .hero { background:linear-gradient(120deg,rgba(36,25,19,.82),rgba(111,78,55,.55)),url('https://images.unsplash.com/photo-1445116572660-236099ec97a0?auto=format&fit=crop&w=1600&q=80') center/cover; min-height:420px; }
-    .card { border:none; border-radius:1rem; box-shadow:0 8px 24px rgba(36,25,19,.08); }
-    .item-image { height:220px; object-fit:cover; }
-    footer { background:var(--dark); color:#fff; }
-  </style>
+  <link rel="stylesheet" href="{% static 'css/site.css' %}">
 </head>
 <body>
-  <nav class="navbar navbar-expand-lg navbar-dark sticky-top">
+  <nav class="navbar navbar-expand-lg navbar-dark sticky-top cafe-navbar" aria-label="Primary navigation">
     <div class="container">
-      <a class="navbar-brand fw-bold" href="{% url 'home' %}">{{ cafe.name|default:"Cafe" }}</a>
-      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#nav"><span class="navbar-toggler-icon"></span></button>
-      <div class="collapse navbar-collapse" id="nav">
-        <ul class="navbar-nav ms-auto">
-          <li class="nav-item"><a class="nav-link" href="{% url 'about' %}">About</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'menu' %}">Menu</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'offers' %}">Offers</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'announcements' %}">Announcements</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'contact' %}">Contact</a></li>
-          <li class="nav-item"><a class="nav-link" href="{% url 'booking_status' %}">Booking Status</a></li>
-          <li class="nav-item ms-lg-2"><a class="btn btn-light" href="{% url 'reservation' %}">Reserve</a></li>
+      <a class="navbar-brand fw-bold" href="{% url 'home' %}">
+        {% if cafe.logo %}
+        <img src="{{ cafe.logo.url }}" alt="{{ cafe.name|default:'Cafe' }} logo" class="cafe-logo-thumb">
+        {% endif %}
+        <span>{{ cafe.name|default:"Cafe" }}</span>
+      </a>
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#mainNav" aria-controls="mainNav" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <div class="collapse navbar-collapse" id="mainNav">
+        {% with url_name=request.resolver_match.url_name %}
+        <ul class="navbar-nav ms-auto align-items-lg-center gap-lg-1">
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'about' %} active{% endif %}" href="{% url 'about' %}"{% if url_name == 'about' %} aria-current="page"{% endif %}>About</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'menu' %} active{% endif %}" href="{% url 'menu' %}"{% if url_name == 'menu' %} aria-current="page"{% endif %}>Menu</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'offers' %} active{% endif %}" href="{% url 'offers' %}"{% if url_name == 'offers' %} aria-current="page"{% endif %}>Offers</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'announcements' %} active{% endif %}" href="{% url 'announcements' %}"{% if url_name == 'announcements' %} aria-current="page"{% endif %}>Announcements</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'contact' %} active{% endif %}" href="{% url 'contact' %}"{% if url_name == 'contact' %} aria-current="page"{% endif %}>Contact</a>
+          </li>
+          <li class="nav-item">
+            <a class="nav-link{% if url_name == 'booking_status' or url_name == 'booking_cancel' %} active{% endif %}" href="{% url 'booking_status' %}"{% if url_name == 'booking_status' or url_name == 'booking_cancel' %} aria-current="page"{% endif %}>Booking Status</a>
+          </li>
+          <li class="nav-item ms-lg-2 mt-2 mt-lg-0">
+            <a class="btn btn-crema btn-sm px-3 py-2" href="{% url 'reservation' %}">Reserve a Table</a>
+          </li>
         </ul>
+        {% endwith %}
       </div>
     </div>
   </nav>
-  {% if messages %}<div class="container mt-3">{% for message in messages %}<div class="alert alert-{{ message.tags|default:'info' }}">{{ message }}</div>{% endfor %}</div>{% endif %}
+
+  {% if messages %}
+  <div class="container mt-3">
+    {% for message in messages %}
+    <div class="alert alert-{{ message.tags|default:'info' }} alert-dismissible fade show" role="alert">
+      {{ message }}
+      <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
   {% block content %}{% endblock %}
-  <footer class="mt-5 py-4"><div class="container d-flex flex-wrap justify-content-between"><span>{{ cafe.name|default:"Cafe" }}</span><span>{{ cafe.address }} · {{ cafe.phone }}</span></div></footer>
+
+  <footer class="cafe-footer mt-5 py-4">
+    <div class="container d-flex flex-column flex-md-row flex-wrap justify-content-between align-items-md-center gap-3">
+      <div>
+        <div class="brand-font fs-5 text-white">{{ cafe.name|default:"Cafe" }}</div>
+        {% if cafe.opening_time and cafe.closing_time %}
+        <div class="small opacity-75">Daily {{ cafe.opening_time|time:"H:i" }} &ndash; {{ cafe.closing_time|time:"H:i" }}</div>
+        {% endif %}
+      </div>
+      {% if cafe.address or cafe.phone or cafe.email %}
+      <div class="footer-meta small">
+        {% if cafe.address %}<span>{{ cafe.address }}</span>{% endif %}
+        {% if cafe.phone %}<a href="tel:{{ cafe.phone }}">{{ cafe.phone }}</a>{% endif %}
+        {% if cafe.email %}<a href="mailto:{{ cafe.email }}">{{ cafe.email }}</a>{% endif %}
+      </div>
+      {% endif %}
+    </div>
+  </footer>
+
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js" integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz" crossorigin="anonymous"></script>
 </body>
 </html>
