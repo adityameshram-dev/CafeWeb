@@ -1,0 +1,46 @@
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.core.validators import FileExtensionValidator
+from .validators import validate_image_size
+
+
+class CafeSettings(models.Model):
+    name = models.CharField(max_length=150, default="Cafe")
+    description = models.TextField(blank=True)
+    address = models.CharField(max_length=255, blank=True)
+    phone = models.CharField(max_length=30, blank=True)
+    email = models.EmailField(blank=True)
+    opening_time = models.TimeField(default="09:00")
+    closing_time = models.TimeField(default="22:00")
+    is_open = models.BooleanField(default=True)
+    reservation_duration_minutes = models.PositiveSmallIntegerField(default=90)
+    logo = models.ImageField(
+        upload_to="cafe/",
+        blank=True,
+        validators=[FileExtensionValidator(["jpg", "jpeg", "png", "webp"]), validate_image_size],
+    )
+    map_embed_url = models.URLField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Cafe settings"
+        verbose_name_plural = "Cafe settings"
+
+    def clean(self):
+        if self.closing_time <= self.opening_time:
+            raise ValidationError({"closing_time": "Closing time must be after opening time."})
+        if not 15 <= self.reservation_duration_minutes <= 480:
+            raise ValidationError({
+                "reservation_duration_minutes": "Duration must be between 15 and 480 minutes."
+            })
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def load(cls):
+        return cls.objects.first() or cls.objects.create(pk=1)
+
+    def __str__(self):
+        return self.name

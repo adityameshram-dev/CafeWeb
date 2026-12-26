@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="hero d-flex align-items-center text-white">
+  <div class="container py-5"><p class="text-uppercase">Freshly brewed</p><h1 class="display-3 fw-bold">{{ cafe.name }}</h1><p class="lead col-lg-6">{{ cafe.description|default:"Good coffee, comforting food and warm hospitality." }}</p><a class="btn btn-coffee btn-lg mt-2" href="{% url 'reservation' %}">Book a table</a></div>
+</section>
+<main class="container py-5">
+  {% if announcements %}<div class="alert alert-warning">{% for item in announcements %}<strong>{{ item.title }}</strong>: {{ item.message }}{% if not forloop.last %}<hr>{% endif %}{% endfor %}</div>{% endif %}
+  <h2 class="fw-bold mb-4">Featured dishes</h2>
+  <div class="row g-4">{% for item in featured_items %}<div class="col-md-6 col-lg-3"><div class="card h-100">{% if item.image %}<img class="item-image card-img-top" src="{{ item.image.url }}" alt="{{ item.name }}">{% endif %}<div class="card-body"><h5>{{ item.name }}</h5><p class="small text-muted">{{ item.description|truncatewords:12 }}</p><strong>₹{{ item.price }}</strong></div></div></div>{% empty %}<p>No featured dishes yet.</p>{% endfor %}</div>
+  {% if offers %}<h2 class="fw-bold mt-5 mb-4">Special offers</h2><div class="row g-3">{% for offer in offers %}<div class="col-md-6"><div class="card p-4"><h4>{{ offer.name }}</h4><p>{{ offer.description }}</p><span class="badge text-bg-warning">{{ offer.discount_value }}{% if offer.discount_type == "percentage" %}% off{% else %} fixed off{% endif %}</span></div></div>{% endfor %}</div>{% endif %}
+</main>
+{% endblock %}
