@@ -14,7 +14,8 @@ class CafeSettingsForm(forms.ModelForm):
         fields = (
             "name", "description", "address", "phone", "email",
             "opening_time", "closing_time", "is_open",
-            "reservation_duration_minutes", "logo", "map_embed_url",
+            "reservation_duration_minutes", "cancellation_cutoff_hours",
+            "logo", "map_embed_url",
         )
 
 

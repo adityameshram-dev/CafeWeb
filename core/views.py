@@ -1,3 +1,4 @@
+import csv
 from datetime import date as date_type
 from functools import wraps
 from urllib.parse import urlencode
@@ -5,7 +6,9 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.views import redirect_to_login
-from django.http import JsonResponse
+from django.core.paginator import Paginator
+from django.db.models import ProtectedError, Q
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -226,8 +229,8 @@ def _dashboard_crud(request, model, form_class, template_name, redirect_name, ti
             try:
                 instance.delete()
                 messages.success(request, f"{title} deleted.")
-            except Exception:
-                messages.error(request, f"{title} could not be deleted because it is in use.")
+            except ProtectedError:
+                messages.error(request, f"{title} could not be deleted because other records depend on it.")
             return redirect(redirect_name)
         form = form_class(request.POST, request.FILES, instance=instance)
         if form.is_valid():
@@ -240,9 +243,26 @@ def _dashboard_crud(request, model, form_class, template_name, redirect_name, ti
 
 
 @staff_only
+def dashboard_categories(request, object_id=None):
+    if object_id is None:
+        if request.method == "POST":
+            form = CategoryForm(request.POST)
+            if form.is_valid():
+                form.save()
+                messages.success(request, "Category saved.")
+                return redirect("dashboard_categories")
+        else:
+            form = CategoryForm()
+        return render(
+            request,
+            "dashboard/categories.html",
+            {**cafe_context(), "form": form, "categories": Category.objects.all()},
+        )
+    return _dashboard_crud(request, Category, CategoryForm, "dashboard/form.html", "dashboard_categories", "Category", object_id)
+
+
+@staff_only
 def dashboard_menu(request, object_id=None):
-    if request.method == "POST" and not request.POST.get("delete") and object_id is None:
-        pass
     if object_id is None:
         if request.method == "POST":
             form = MenuItemForm(request.POST, request.FILES)
@@ -252,7 +272,33 @@ def dashboard_menu(request, object_id=None):
                 return redirect("dashboard_menu")
         else:
             form = MenuItemForm()
-        return render(request, "dashboard/menu.html", {**cafe_context(), "form": form, "items": MenuItem.objects.select_related("category").all()})
+        categories = Category.objects.all()
+        items = MenuItem.objects.select_related("category").all()
+        raw_q = request.GET.get("q", "").strip()
+        raw_category = request.GET.get("category", "").strip()
+        selected_category = None
+        if raw_q:
+            items = items.filter(Q(name__icontains=raw_q) | Q(description__icontains=raw_q))
+        if raw_category:
+            try:
+                category_id = int(raw_category)
+            except (TypeError, ValueError):
+                category_id = None
+            if category_id and category_id > 0:
+                items = items.filter(category_id=category_id)
+                selected_category = category_id
+        return render(
+            request,
+            "dashboard/menu.html",
+            {
+                **cafe_context(),
+                "form": form,
+                "items": items,
+                "categories": categories,
+                "selected_category": selected_category,
+                "search_query": raw_q,
+            },
+        )
     return _dashboard_crud(request, MenuItem, MenuItemForm, "dashboard/form.html", "dashboard_menu", "Menu item", object_id)
 
 
@@ -301,19 +347,27 @@ def dashboard_tables(request, object_id=None):
     return _dashboard_crud(request, CafeTable, CafeTableForm, "dashboard/form.html", "dashboard_tables", "Table", object_id)
 
 
-@staff_only
-def dashboard_reservations(request):
+def _csv_safe(value):
+    text = "" if value is None else str(value)
+    if text and (text[0] in ("=", "+", "-", "@", "\t", "\r") or text.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r")):
+        return f"'{text}"
+    return text
+
+
+def _filter_reservations(request, emit_messages=False):
     reservations = Reservation.objects.select_related("table").all()
     valid_statuses = {choice.value for choice in Reservation.Status}
     raw_date = request.GET.get("date", "").strip()
     raw_status = request.GET.get("status", "").strip()
+    raw_q = request.GET.get("q", "").strip()
     active_filters = {}
 
     if raw_date:
         try:
             parsed_date = date_type.fromisoformat(raw_date)
         except ValueError:
-            messages.error(request, "Invalid date filter ignored.")
+            if emit_messages:
+                messages.error(request, "Invalid date filter ignored.")
         else:
             reservations = reservations.filter(booking_date=parsed_date)
             active_filters["date"] = parsed_date.isoformat()
@@ -322,13 +376,30 @@ def dashboard_reservations(request):
         if raw_status in valid_statuses:
             reservations = reservations.filter(status=raw_status)
             active_filters["status"] = raw_status
-        else:
+        elif emit_messages:
             messages.error(request, "Invalid status filter ignored.")
+
+    if raw_q:
+        reservations = reservations.filter(
+            Q(booking_reference__icontains=raw_q)
+            | Q(customer_name__icontains=raw_q)
+            | Q(phone__icontains=raw_q)
+            | Q(email__icontains=raw_q)
+        )
+        active_filters["q"] = raw_q
+
+    return reservations, active_filters
+
+
+@staff_only
+def dashboard_reservations(request):
+    reservations, active_filters = _filter_reservations(request, emit_messages=True)
+    filter_query = urlencode(active_filters)
 
     if request.method == "POST":
         redirect_url = reverse("dashboard_reservations")
-        if active_filters:
-            redirect_url = f"{redirect_url}?{urlencode(active_filters)}"
+        if filter_query:
+            redirect_url = f"{redirect_url}?{filter_query}"
 
         raw_reservation_id = request.POST.get("reservation")
         try:
@@ -350,11 +421,52 @@ def dashboard_reservations(request):
                 messages.info(request, "Reservation status was already set.")
         return redirect(redirect_url)
 
+    paginator = Paginator(reservations, 20)
+    page_obj = paginator.get_page(request.GET.get("page"))
+
     return render(request, "dashboard/reservations.html", {
         **cafe_context(),
-        "reservations": reservations,
+        "reservations": page_obj,
+        "page_obj": page_obj,
         "statuses": Reservation.Status.choices,
+        "filter_query": filter_query,
     })
+
+
+@staff_only
+def dashboard_reservations_export(request):
+    reservations, _ = _filter_reservations(request, emit_messages=False)
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="reservations.csv"'
+    writer = csv.writer(response)
+    writer.writerow([
+        "Reference",
+        "Customer",
+        "Email",
+        "Phone",
+        "Date",
+        "Start Time",
+        "End Time",
+        "Guests",
+        "Table",
+        "Status",
+        "Special Requests",
+    ])
+    for item in reservations:
+        writer.writerow([
+            _csv_safe(item.booking_reference),
+            _csv_safe(item.customer_name),
+            _csv_safe(item.email),
+            _csv_safe(item.phone),
+            _csv_safe(item.booking_date.isoformat() if item.booking_date else ""),
+            _csv_safe(item.booking_time.strftime("%H:%M") if item.booking_time else ""),
+            _csv_safe(item.end_time.strftime("%H:%M") if item.end_time else ""),
+            _csv_safe(item.number_of_guests),
+            _csv_safe(item.table.table_number if item.table_id else ""),
+            _csv_safe(item.get_status_display()),
+            _csv_safe(item.special_requests),
+        ])
+    return response
 
 
 @staff_only

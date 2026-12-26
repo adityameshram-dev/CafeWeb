@@ -1,1 +1,16 @@
-{% extends "dashboard/base.html" %}{% block content %}<h1>Cafe Settings</h1><form method="post" enctype="multipart/form-data" class="card p-4">{% csrf_token %}{{ form.as_p }}<button class="btn btn-dark">Save settings</button></form>{% endblock %}
+{% extends "dashboard/base.html" %}
+{% block content %}
+<h1>Cafe Settings</h1>
+<p class="text-muted small">Last updated: {{ cafe.updated_at }}</p>
+{% if cafe.logo %}
+<div class="mb-3">
+  <div class="small text-muted mb-1">Current logo:</div>
+  <img src="{{ cafe.logo.url }}" alt="{{ cafe.name }} logo" class="img-thumbnail" style="max-height:120px">
+</div>
+{% endif %}
+<form method="post" enctype="multipart/form-data" class="card p-4">
+  {% csrf_token %}
+  {{ form.as_p }}
+  <button class="btn btn-dark">Save settings</button>
+</form>
+{% endblock %}

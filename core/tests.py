@@ -314,3 +314,258 @@ class Milestone1Tests(TestCase):
         self.assertEqual(followed.status_code, 200)
         self.assertContains(followed, "alert-danger")
         self.assertContains(followed, "Staff access is required to view the dashboard.")
+
+
+class Milestone3DashboardTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.staff_user = User.objects.create_user(
+            username="m3staff", password="StrongPass!2026", is_staff=True
+        )
+        self.table = CafeTable.objects.create(table_number="D1", capacity=4)
+        self.booking_date = timezone.localdate() + timedelta(days=2)
+
+    def test_categories_requires_staff(self):
+        response = self.client.get("/dashboard/categories/")
+        self.assertEqual(response.status_code, 302)
+
+    def test_categories_crud_and_protected_delete(self):
+        self.client.force_login(self.staff_user)
+
+        # Sidebar link present
+        dash = self.client.get("/dashboard/")
+        self.assertContains(dash, 'href="/dashboard/categories/"')
+        self.assertContains(dash, "Categories")
+
+        # Create
+        create_resp = self.client.post("/dashboard/categories/", {
+            "name": "Pastries",
+            "description": "Fresh baked goods",
+            "display_order": 2,
+            "is_active": True,
+        })
+        self.assertEqual(create_resp.status_code, 302)
+        self.assertTrue(Category.objects.filter(name="Pastries").exists())
+        cat = Category.objects.get(name="Pastries")
+
+        # List shows created category
+        list_resp = self.client.get("/dashboard/categories/")
+        self.assertEqual(list_resp.status_code, 200)
+        self.assertContains(list_resp, "Pastries")
+
+        # Edit
+        edit_resp = self.client.post(f"/dashboard/categories/{cat.pk}/", {
+            "name": "Artisan Pastries",
+            "description": "Updated desc",
+            "display_order": 1,
+            "is_active": True,
+        })
+        self.assertEqual(edit_resp.status_code, 302)
+        cat.refresh_from_db()
+        self.assertEqual(cat.name, "Artisan Pastries")
+
+        # Delete blocked when MenuItem references category (ProtectedError)
+        MenuItem.objects.create(
+            category=cat,
+            name="Croissant",
+            price="140",
+            is_available=True,
+        )
+        blocked_resp = self.client.post(
+            f"/dashboard/categories/{cat.pk}/",
+            {"delete": "1"},
+        )
+        self.assertEqual(blocked_resp.status_code, 302)
+        followed = self.client.get(blocked_resp["Location"])
+        self.assertContains(followed, "alert-danger")
+        self.assertContains(
+            followed,
+            "Category could not be deleted because other records depend on it.",
+        )
+        self.assertTrue(Category.objects.filter(pk=cat.pk).exists())
+
+        # Delete succeeds for unused category
+        unused = Category.objects.create(name="Unused Cat")
+        del_resp = self.client.post(
+            f"/dashboard/categories/{unused.pk}/",
+            {"delete": "1"},
+        )
+        self.assertEqual(del_resp.status_code, 302)
+        self.assertFalse(Category.objects.filter(pk=unused.pk).exists())
+
+    def test_menu_dashboard_empty_categories_and_manage_link(self):
+        self.client.force_login(self.staff_user)
+        response = self.client.get("/dashboard/menu/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Manage Categories")
+        self.assertContains(
+            response,
+            "No categories exist yet. Create a category before adding menu items.",
+        )
+
+    def test_menu_dashboard_search_category_filter_and_featured_badge(self):
+        self.client.force_login(self.staff_user)
+        cat1 = Category.objects.create(name="Coffee")
+        cat2 = Category.objects.create(name="Tea")
+        MenuItem.objects.create(
+            category=cat1,
+            name="Signature Cortado",
+            description="Double ristretto",
+            price="160",
+            is_available=True,
+            is_featured=True,
+        )
+        MenuItem.objects.create(
+            category=cat2,
+            name="Matcha Latte",
+            description="Ceremonial green tea",
+            price="210",
+            is_available=True,
+            is_featured=False,
+        )
+
+        # Featured badge shown
+        resp = self.client.get("/dashboard/menu/")
+        self.assertContains(resp, "Featured")
+        self.assertContains(resp, "Signature Cortado")
+        self.assertContains(resp, "Matcha Latte")
+        self.assertNotContains(resp, "No categories exist yet.")
+
+        # Search by name/description
+        resp_q = self.client.get("/dashboard/menu/?q=ristretto")
+        self.assertContains(resp_q, "Signature Cortado")
+        self.assertNotContains(resp_q, "Matcha Latte")
+
+        # Valid category filter
+        resp_cat = self.client.get(f"/dashboard/menu/?category={cat2.pk}")
+        self.assertNotContains(resp_cat, "Signature Cortado")
+        self.assertContains(resp_cat, "Matcha Latte")
+
+        # Invalid category filter handled safely
+        resp_bad = self.client.get("/dashboard/menu/?category=abc")
+        self.assertEqual(resp_bad.status_code, 200)
+        self.assertContains(resp_bad, "Signature Cortado")
+        self.assertContains(resp_bad, "Matcha Latte")
+
+    def test_reservations_search_pagination_and_details(self):
+        self.client.force_login(self.staff_user)
+        # Create 23 reservations
+        target = None
+        for i in range(23):
+            res = Reservation.objects.create(
+                table=self.table,
+                customer_name=f"Guest {i:02d}" if i != 5 else "Alice Wonderland",
+                email=f"guest{i}@example.com" if i != 5 else "alice@wonder.example",
+                phone=f"+9198000000{i:02d}",
+                booking_date=self.booking_date + timedelta(days=i),
+                booking_time="12:00",
+                end_time="13:30",
+                number_of_guests=2,
+                special_requests="Window seat please" if i == 5 else "",
+                status=Reservation.Status.PENDING,
+            )
+            if i == 5:
+                target = res
+
+        # Page 1 has 20 items, page 2 has 3 items
+        page1 = self.client.get("/dashboard/reservations/")
+        self.assertEqual(page1.status_code, 200)
+        self.assertEqual(len(page1.context["page_obj"].object_list), 20)
+        self.assertEqual(page1.context["page_obj"].paginator.count, 23)
+
+        page2 = self.client.get("/dashboard/reservations/?page=2")
+        self.assertEqual(page2.status_code, 200)
+        self.assertEqual(len(page2.context["page_obj"].object_list), 3)
+
+        # Search by name, email, phone, booking_reference
+        for query in ("Alice", "alice@wonder.example", "00000005", target.booking_reference):
+            with self.subTest(query=query):
+                resp = self.client.get(f"/dashboard/reservations/?q={query}")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.context["page_obj"].paginator.count, 1)
+                self.assertContains(resp, "alice@wonder.example")
+                self.assertContains(resp, "13:30")
+                self.assertContains(resp, "Window seat please")
+
+        # POST preserves q filter in redirect
+        post_resp = self.client.post(
+            "/dashboard/reservations/?q=Alice&status=pending",
+            {"reservation": target.pk, "status": Reservation.Status.CONFIRMED},
+        )
+        self.assertEqual(post_resp.status_code, 302)
+        self.assertIn("q=Alice", post_resp["Location"])
+        self.assertIn("status=pending", post_resp["Location"])
+
+    def test_reservations_csv_export_requires_staff_filters_and_neutralizes_formulas(self):
+        import csv
+        import io
+
+        # Anonymous redirected
+        anon = self.client.get("/dashboard/reservations/export/")
+        self.assertEqual(anon.status_code, 302)
+
+        self.client.force_login(self.staff_user)
+        included = Reservation.objects.create(
+            table=self.table,
+            customer_name="=HYPERLINK('http://evil.test')",
+            email="csv@example.com",
+            phone="+919876543210",
+            booking_date=self.booking_date,
+            booking_time="14:00",
+            end_time="15:30",
+            number_of_guests=2,
+            special_requests="-cmd @sum",
+            status=Reservation.Status.CONFIRMED,
+        )
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Other Guest",
+            email="other@example.com",
+            phone="+919111111111",
+            booking_date=self.booking_date,
+            booking_time="16:00",
+            end_time="17:30",
+            number_of_guests=2,
+            special_requests="@sum(1,2)",
+            status=Reservation.Status.PENDING,
+        )
+
+        resp = self.client.get("/dashboard/reservations/export/?status=confirmed")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("text/csv", resp["Content-Type"])
+        self.assertIn('filename="reservations.csv"', resp["Content-Disposition"])
+
+        rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))
+        self.assertEqual(
+            rows[0],
+            [
+                "Reference", "Customer", "Email", "Phone", "Date",
+                "Start Time", "End Time", "Guests", "Table", "Status",
+                "Special Requests",
+            ],
+        )
+        self.assertEqual(len(rows), 2)
+        data = rows[1]
+        self.assertEqual(data[0], included.booking_reference)
+        self.assertEqual(data[1], "'=HYPERLINK('http://evil.test')")
+        self.assertEqual(data[3], "'+919876543210")
+        self.assertEqual(data[10], "'-cmd @sum")
+
+        # Also verify '@' prefix neutralization directly
+        resp_all = self.client.get("/dashboard/reservations/export/?q=other@example.com")
+        rows_all = list(csv.reader(io.StringIO(resp_all.content.decode("utf-8"))))
+        self.assertEqual(len(rows_all), 2)
+        self.assertEqual(rows_all[1][10], "'@sum(1,2)")
+
+    def test_settings_dashboard_cutoff_updated_at_and_logo_preview(self):
+        self.client.force_login(self.staff_user)
+        resp = self.client.get("/dashboard/settings/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'name="cancellation_cutoff_hours"')
+        self.assertContains(resp, "Last updated:")
+
+        # Set a logo name without requiring PIL disk save
+        CafeSettings.objects.filter(pk=1).update(logo="cafe/test-logo.png")
+        resp_logo = self.client.get("/dashboard/settings/")
+        self.assertEqual(resp_logo.status_code, 200)
+        self.assertContains(resp_logo, "cafe/test-logo.png")
