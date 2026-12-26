@@ -1,7 +1,7 @@
 from io import StringIO
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.contrib.auth import get_user
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -1003,3 +1003,96 @@ class Milestone4CustomerTests(TestCase):
         self.assertContains(resp, "alert-info")
         self.assertContains(resp, "Your previous booking confirmation is no longer available.")
         self.assertContains(resp, 'id="id_customer_name"')
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="noreply@cafe.test",
+    CAFE_NOTIFICATION_EMAIL="owner@cafe.test",
+)
+class ContactNotificationTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.name = "Roast & Crumb"
+        self.cafe.email = "fallback@cafe.test"
+        self.cafe.save()
+
+    def test_contact_inquiry_notifies_owner_after_commit(self):
+        from django.core import mail
+        from .models import ContactInquiry
+
+        with self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post(
+                "/contact/",
+                {
+                    "name": "Eve",
+                    "email": "eve@example.com",
+                    "phone": "9876543210",
+                    "subject": "Catering",
+                    "message": "Do you cater birthdays?",
+                },
+            )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(ContactInquiry.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["owner@cafe.test"])
+        self.assertIn("Catering", mail.outbox[0].subject + mail.outbox[0].body)
+        self.assertIn("Eve", mail.outbox[0].body)
+        self.assertIn("Do you cater birthdays?", mail.outbox[0].body)
+
+    def test_contact_inquiry_smtp_failure_logs_error_and_saves_inquiry(self):
+        from smtplib import SMTPException
+        from unittest.mock import patch
+        from .models import ContactInquiry
+
+        with patch("reservations.notifications.send_mail", side_effect=SMTPException("SMTP down")):
+            with self.assertLogs("reservations.notifications", level="ERROR") as log_ctx:
+                with self.captureOnCommitCallbacks(execute=True):
+                    resp = self.client.post(
+                        "/contact/",
+                        {
+                            "name": "Mallory",
+                            "email": "mallory@example.com",
+                            "phone": "",
+                            "subject": "Help",
+                            "message": "Testing SMTP failure handling",
+                        },
+                    )
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(ContactInquiry.objects.count(), 1)
+        self.assertTrue(any("Failed to send contact inquiry email" in msg for msg in log_ctx.output))
+
+    @override_settings(CAFE_NOTIFICATION_EMAIL="")
+    def test_contact_inquiry_falls_back_to_cafe_email_or_skips_cleanly(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(
+                "/contact/",
+                {
+                    "name": "Frank",
+                    "email": "frank@example.com",
+                    "phone": "",
+                    "subject": "Fallback",
+                    "message": "Should go to cafe.email",
+                },
+            )
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["fallback@cafe.test"])
+
+        mail.outbox.clear()
+        self.cafe.email = ""
+        self.cafe.save()
+        with self.assertLogs("reservations.notifications", level="INFO"):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post(
+                    "/contact/",
+                    {
+                        "name": "Grace",
+                        "email": "grace@example.com",
+                        "phone": "",
+                        "subject": "No owner",
+                        "message": "No recipient configured",
+                    },
+                )
+        self.assertEqual(len(mail.outbox), 0)

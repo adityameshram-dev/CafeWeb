@@ -28,10 +28,17 @@ from core.models import CafeSettings
 from core.validators import normalize_phone
 
 from .models import CafeTable, Reservation
+from .notifications import send_reservation_notification
 
 _MAX_LOCK_RETRIES = 2
 _MAX_CREATE_INTEGRITY_RETRIES = 3
 _VALID_STATUSES = {choice.value for choice in Reservation.Status}
+_STATUS_NOTIFICATION_EVENTS = {
+    Reservation.Status.CONFIRMED,
+    Reservation.Status.REJECTED,
+    Reservation.Status.CANCELLED,
+    Reservation.Status.COMPLETED,
+}
 
 
 class ReservationError(Exception):
@@ -281,6 +288,9 @@ def create_reservation(
                         table=table,
                         status=Reservation.Status.PENDING,
                     )
+                transaction.on_commit(
+                    lambda r=reservation: send_reservation_notification(r, "created")
+                )
                 return reservation, True
             except IntegrityError as exc:
                 if cleaned_key:
@@ -410,10 +420,16 @@ def update_reservation(reservation_id: int, updates: dict) -> Reservation:
                     http_status=409,
                 )
 
+        old_status = current.status
         for attr, value in filtered.items():
             setattr(current, attr, value)
         current.end_time = new_end_time
         current.save()
+        if old_status != current.status and current.status in _STATUS_NOTIFICATION_EVENTS:
+            event = current.status
+            transaction.on_commit(
+                lambda r=current, e=event: send_reservation_notification(r, e)
+            )
         return current
 
     return _run_with_write_lock(_update)
@@ -459,6 +475,10 @@ def update_reservation_status(
 
         current.status = new_status
         current.save(update_fields=("status", "updated_at"))
+        if new_status in _STATUS_NOTIFICATION_EVENTS:
+            transaction.on_commit(
+                lambda r=current, e=new_status: send_reservation_notification(r, e)
+            )
         return current, True
 
     return _run_with_write_lock(_update)
@@ -570,6 +590,9 @@ def cancel_reservation_by_customer(
 
         reservation.status = Reservation.Status.CANCELLED
         reservation.save(update_fields=("status", "updated_at"))
+        transaction.on_commit(
+            lambda r=reservation: send_reservation_notification(r, "cancelled")
+        )
         return reservation, True
 
     return _run_with_write_lock(_cancel)

@@ -5,7 +5,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, OperationalError, connection
 from django.db.backends.utils import CursorWrapper
-from django.test import TestCase, TransactionTestCase
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -951,4 +951,244 @@ class CancelAPITests(TestCase):
         resp = self.client_api.post("/api/reservations/cancel/", [], format="json")
         self.assertEqual(resp.status_code, 400)
         self.assertEqual(resp.json()["code"], "invalid_payload")
+
+
+@override_settings(
+    EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    DEFAULT_FROM_EMAIL="noreply@cafe.test",
+    CAFE_NOTIFICATION_EMAIL="owner@cafe.test",
+)
+class EmailNotificationTests(TestCase):
+    def setUp(self):
+        self.cafe = CafeSettings.load()
+        self.cafe.name = "Roast & Crumb"
+        self.cafe.email = "cafe-fallback@cafe.test"
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.cancellation_cutoff_hours = 2
+        self.cafe.is_open = True
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="N1", capacity=4)
+        self.tomorrow = timezone.localdate() + timedelta(days=1)
+
+    def test_created_reservation_sends_customer_and_owner_emails(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, created = create_reservation(
+                customer_name="Email Guest",
+                email="guest@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+            )
+        self.assertTrue(created)
+        self.assertEqual(len(mail.outbox), 2)
+        recipients = [m.to[0] for m in mail.outbox]
+        self.assertEqual(recipients, ["guest@example.com", "owner@cafe.test"])
+        for msg in mail.outbox:
+            self.assertIn(res.booking_reference, msg.subject + msg.body)
+            self.assertIn("Roast & Crumb", msg.subject + msg.body)
+            self.assertIn("N1", msg.body)
+            self.assertIn("12:00", msg.body)
+            self.assertIn("13:30", msg.body)
+            self.assertIn("2", msg.body)
+
+    def test_status_transitions_send_customer_email(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, _ = create_reservation(
+                customer_name="Status Email",
+                email="status@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+            )
+        mail.outbox.clear()
+
+        for target_status in (
+            Reservation.Status.CONFIRMED,
+            Reservation.Status.REJECTED,
+            Reservation.Status.COMPLETED,
+        ):
+            with self.subTest(status=target_status):
+                with self.captureOnCommitCallbacks(execute=True):
+                    res, changed = update_reservation_status(res, target_status)
+                self.assertTrue(changed)
+                self.assertEqual(len(mail.outbox), 1)
+                self.assertEqual(mail.outbox[0].to, ["status@example.com"])
+                self.assertIn(res.booking_reference, mail.outbox[0].subject + mail.outbox[0].body)
+                self.assertIn(res.get_status_display(), mail.outbox[0].body)
+                mail.outbox.clear()
+
+    def test_customer_cancellation_sends_customer_and_owner_emails(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, _ = create_reservation(
+                customer_name="Cancel Email",
+                email="cancel@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(18, 0),
+                number_of_guests=2,
+            )
+        mail.outbox.clear()
+
+        before_cutoff = _aware(self.tomorrow, time(12, 0))
+        with patch("reservations.services.timezone.now", return_value=before_cutoff):
+            with self.captureOnCommitCallbacks(execute=True):
+                res, changed = cancel_reservation_by_customer(res.booking_reference, "9876543210")
+
+        self.assertTrue(changed)
+        self.assertEqual(len(mail.outbox), 2)
+        recipients = [m.to[0] for m in mail.outbox]
+        self.assertEqual(recipients, ["cancel@example.com", "owner@cafe.test"])
+        for msg in mail.outbox:
+            self.assertIn(res.booking_reference, msg.subject + msg.body)
+            self.assertIn("Cancelled", msg.subject + msg.body)
+
+    def test_rolled_back_transaction_sends_zero_emails(self):
+        from django.core import mail
+        from django.db import transaction
+
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(RuntimeError):
+                with transaction.atomic():
+                    create_reservation(
+                        customer_name="Rollback Guest",
+                        email="rollback@example.com",
+                        phone="9876543210",
+                        booking_date=self.tomorrow,
+                        booking_time=time(12, 0),
+                        number_of_guests=2,
+                    )
+                    raise RuntimeError("boom")
+
+        self.assertEqual(Reservation.objects.count(), 0)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_idempotent_replay_sends_no_extra_emails(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            r1, c1 = create_reservation(
+                customer_name="Idem Mail",
+                email="idem@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+                idempotency_key="mail-idem-1",
+            )
+            r2, c2 = create_reservation(
+                customer_name="Idem Mail",
+                email="idem@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+                idempotency_key="mail-idem-1",
+            )
+        self.assertTrue(c1)
+        self.assertFalse(c2)
+        self.assertEqual(r1.pk, r2.pk)
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_duplicate_update_status_sends_no_extra_emails(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, _ = create_reservation(
+                customer_name="Dup Status Mail",
+                email="dupstatus@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+            )
+        mail.outbox.clear()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, changed1 = update_reservation_status(res, Reservation.Status.CONFIRMED)
+        self.assertTrue(changed1)
+        self.assertEqual(len(mail.outbox), 1)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, changed2 = update_reservation_status(res, Reservation.Status.CONFIRMED)
+        self.assertFalse(changed2)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_duplicate_update_reservation_same_status_sends_no_extra_emails(self):
+        from django.core import mail
+        from reservations.services import update_reservation
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, _ = create_reservation(
+                customer_name="Update Same",
+                email="updatesame@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(12, 0),
+                number_of_guests=2,
+            )
+        mail.outbox.clear()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            updated = update_reservation(res.pk, {"status": Reservation.Status.PENDING, "number_of_guests": 3})
+        self.assertEqual(updated.number_of_guests, 3)
+        self.assertEqual(len(mail.outbox), 0)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            updated2 = update_reservation(res.pk, {"status": Reservation.Status.CONFIRMED})
+        self.assertEqual(updated2.status, Reservation.Status.CONFIRMED)
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_duplicate_customer_cancel_sends_no_extra_emails(self):
+        from django.core import mail
+
+        with self.captureOnCommitCallbacks(execute=True):
+            res, _ = create_reservation(
+                customer_name="Dup Cancel",
+                email="dupcancel@example.com",
+                phone="9876543210",
+                booking_date=self.tomorrow,
+                booking_time=time(18, 0),
+                number_of_guests=2,
+            )
+        mail.outbox.clear()
+
+        before_cutoff = _aware(self.tomorrow, time(12, 0))
+        with patch("reservations.services.timezone.now", return_value=before_cutoff):
+            with self.captureOnCommitCallbacks(execute=True):
+                _, changed1 = cancel_reservation_by_customer(res.booking_reference, "9876543210")
+            self.assertTrue(changed1)
+            self.assertEqual(len(mail.outbox), 2)
+
+            with self.captureOnCommitCallbacks(execute=True):
+                _, changed2 = cancel_reservation_by_customer(res.booking_reference, "9876543210")
+            self.assertFalse(changed2)
+            self.assertEqual(len(mail.outbox), 2)
+
+    def test_smtp_exception_logs_error_and_booking_remains_saved(self):
+        from smtplib import SMTPException
+
+        with patch("reservations.notifications.send_mail", side_effect=SMTPException("SMTP down")):
+            with self.assertLogs("reservations.notifications", level="ERROR") as log_ctx:
+                with self.captureOnCommitCallbacks(execute=True):
+                    res, created = create_reservation(
+                        customer_name="SMTP Fail",
+                        email="smtpfail@example.com",
+                        phone="9876543210",
+                        booking_date=self.tomorrow,
+                        booking_time=time(12, 0),
+                        number_of_guests=2,
+                    )
+        self.assertTrue(created)
+        self.assertTrue(Reservation.objects.filter(pk=res.pk).exists())
+        self.assertTrue(any("Failed to send reservation email" in msg for msg in log_ctx.output))
 

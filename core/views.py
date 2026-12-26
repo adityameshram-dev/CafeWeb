@@ -8,6 +8,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.views import redirect_to_login
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import ProtectedError, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -33,6 +34,7 @@ from menu.models import Category, MenuItem
 from offers.models import Offer
 from announcements.models import Announcement
 from reservations.models import CafeTable, Reservation
+from reservations.notifications import send_contact_inquiry_notification
 from reservations.services import (
     ReservationError,
     can_customer_cancel,
@@ -175,7 +177,11 @@ def contact(request):
     if request.method == "POST":
         form = ContactInquiryForm(request.POST)
         if form.is_valid():
-            form.save()
+            with transaction.atomic():
+                inquiry = form.save()
+                transaction.on_commit(
+                    lambda inq=inquiry: send_contact_inquiry_notification(inq)
+                )
             messages.success(request, "Thank you for contacting us. We will get back to you soon.")
             return redirect("contact")
     else:
