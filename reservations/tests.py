@@ -1336,3 +1336,28 @@ class ThrottlingAPITests(TestCase):
         blocked = self.client_api.post("/api/reservations/cancel/", payload, format="json")
         self.assertEqual(blocked.status_code, 429)
 
+    def test_xff_spoofing_does_not_bypass_reservation_create_throttle(self):
+        payload = {
+            "customer_name": "Spoof Guest",
+            "email": "spoof@example.com",
+            "phone": "not-a-phone",
+            "booking_date": self.tomorrow.isoformat(),
+            "booking_time": "12:00",
+            "number_of_guests": 2,
+        }
+        for i in range(10):
+            resp = self.client_api.post(
+                "/api/reservations/",
+                payload,
+                format="json",
+                HTTP_X_FORWARDED_FOR=f"198.51.100.{i + 1}",
+            )
+            self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
+        blocked = self.client_api.post(
+            "/api/reservations/",
+            payload,
+            format="json",
+            HTTP_X_FORWARDED_FOR="203.0.113.99",
+        )
+        self.assertEqual(blocked.status_code, 429)
+

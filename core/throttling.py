@@ -35,11 +35,13 @@ def rate_limit_post(scope: str, limit: int, window_seconds: int = 3600):
                             except ValueError:
                                 count = 1
                 if count > limit:
-                    return HttpResponse(
+                    response = HttpResponse(
                         "Too many requests. Please wait and try again.",
                         status=429,
                         content_type="text/plain",
                     )
+                    response["Retry-After"] = str(window_seconds)
+                    return response
             return view_func(request, *args, **kwargs)
 
         return _wrapped

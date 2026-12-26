@@ -4,7 +4,7 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle, ScopedRateThrottle
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from core.models import CafeSettings
@@ -66,7 +66,7 @@ class AvailabilityAPIView(APIView):
 
 class ReservationCreateAPIView(APIView):
     permission_classes = (AllowAny,)
-    throttle_classes = (AnonRateThrottle, ScopedRateThrottle)
+    throttle_classes = (ScopedRateThrottle,)
     throttle_scope = "reservation_create"
 
     def post(self, request):
@@ -92,7 +92,7 @@ class ReservationCreateAPIView(APIView):
 
 class ReservationCancelAPIView(APIView):
     permission_classes = (AllowAny,)
-    throttle_classes = (AnonRateThrottle, ScopedRateThrottle)
+    throttle_classes = (ScopedRateThrottle,)
     throttle_scope = "booking_cancel"
 
     def post(self, request):

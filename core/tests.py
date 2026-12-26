@@ -1258,6 +1258,7 @@ class Milestone6SecurityTests(TestCase):
             self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on request {i + 1}")
         blocked = self.client.post("/reservation/", payload)
         self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked["Retry-After"], "3600")
         self.assertEqual(self.client.get("/reservation/").status_code, 200)
 
     def test_html_contact_rate_limited_on_11th_post_but_get_allowed(self):
@@ -1304,6 +1305,7 @@ class Milestone6SecurityTests(TestCase):
             self.assertNotEqual(resp.status_code, 429, f"Unexpected 429 on login {i + 1}")
         blocked = self.client.post("/dashboard/login/", payload)
         self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(blocked["Retry-After"], "900")
         self.assertEqual(self.client.get("/dashboard/login/").status_code, 200)
 
     def test_map_embed_url_validator_allowlist(self):
@@ -1334,12 +1336,29 @@ class Milestone6SecurityTests(TestCase):
             "<script>alert(1)</script>",
             "https://www.google.com/maps/embed-evil",
             "https://www.openstreetmap.org/export/embed.html.evil",
+            "ht\ttps://www.google.com/maps/embed",
+            "https://www.goo\tgle.com/maps/embed",
+            "https://www.google.com\r\n/maps/embed",
+            " https://www.google.com/maps/embed",
+            "https://www.google.com:8443/maps/embed",
+            "https://www.google.com:/maps/embed",
+            "https://www.google.com:abc/maps/embed",
+            "https://www.google.com/maps/embed/../search?q=cafe",
+            "https://www.google.com/maps/embed/%2e%2e/search?q=cafe",
+            "https://www.google.com/maps/embed/\\..\\search",
+            "https://www.google.com/maps/embed//foo",
+            "https://maps.google.com/maps/search/?q=cafe",
+            "https://maps.google.com/maps?q=cafe",
         ]
         for url in invalid_urls:
             with self.subTest(invalid_url=url):
                 with self.assertRaises(ValidationError):
                     validate_map_embed_url(url)
                 self.assertFalse(is_safe_map_embed_url(url))
+
+        with override_settings(ALLOWED_MAP_EMBED_HOSTS=("custom.example.com",)):
+            with self.assertRaises(ValidationError):
+                validate_map_embed_url("https://custom.example.com/embed")
 
     def test_map_embed_url_enforced_in_model_form_and_serializer(self):
         from django.core.exceptions import ValidationError
@@ -1382,7 +1401,9 @@ class Milestone6SecurityTests(TestCase):
         self.assertContains(resp, f'src="{safe_url}"')
         self.assertContains(resp, 'sandbox="allow-scripts allow-same-origin"')
         self.assertContains(resp, 'loading="lazy"')
-        self.assertContains(resp, 'referrerpolicy="no-referrer-when-downgrade"')
+        self.assertContains(resp, 'referrerpolicy="strict-origin-when-cross-origin"')
+        self.assertNotContains(resp, 'referrerpolicy="no-referrer-when-downgrade"')
+        self.assertContains(resp, 'allow="fullscreen"')
         self.assertContains(resp, 'rel="noopener noreferrer"')
 
         CafeSettings.objects.filter(pk=1).update(map_embed_url="https://evil.com/maps/embed")

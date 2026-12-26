@@ -1,4 +1,4 @@
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -65,20 +65,37 @@ def validate_phone(value: str) -> None:
     normalize_phone(value)
 
 
-def _has_allowed_map_embed_path(host: str, path: str) -> bool:
+def _has_allowed_map_embed_path(host: str, path: str, query: str) -> bool:
     if host == "www.google.com":
         return path == "/maps/embed" or path.startswith("/maps/embed/")
     if host == "maps.google.com":
-        return path == "/maps" or path.startswith("/maps/")
+        if path in ("/maps", "/maps/") and "embed" in parse_qs(query).get("output", []):
+            return True
+        return path in ("/maps/d/embed", "/maps/embed") or path.startswith(
+            ("/maps/d/embed/", "/maps/embed/")
+        )
     if host == "www.openstreetmap.org":
         return path == "/export/embed.html"
-    return True
+    return False
+
+
+def _has_unsafe_path_syntax(path: str) -> bool:
+    decoded_once = unquote(path)
+    decoded_twice = unquote(decoded_once)
+    for candidate in (path, decoded_once, decoded_twice):
+        if "\\" in candidate or "//" in candidate or ".." in candidate.split("/"):
+            return True
+    return False
 
 
 def validate_map_embed_url(url: str) -> None:
     if not url:
         return
     if not isinstance(url, str):
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if url != url.strip():
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url) or "\\" in url:
         raise ValidationError(_MAP_EMBED_ERROR)
     try:
         parsed = urlsplit(url)
@@ -87,7 +104,15 @@ def validate_map_embed_url(url: str) -> None:
 
     if (parsed.scheme or "").lower() != "https":
         raise ValidationError(_MAP_EMBED_ERROR)
-    if parsed.username is not None or parsed.password is not None:
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if parsed.netloc.endswith(":"):
+        raise ValidationError(_MAP_EMBED_ERROR)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValidationError(_MAP_EMBED_ERROR) from exc
+    if port not in (None, 443):
         raise ValidationError(_MAP_EMBED_ERROR)
 
     allowed_hosts = {
@@ -96,7 +121,9 @@ def validate_map_embed_url(url: str) -> None:
     host = (parsed.hostname or "").lower()
     if host not in allowed_hosts:
         raise ValidationError(_MAP_EMBED_ERROR)
-    if not _has_allowed_map_embed_path(host, parsed.path):
+    if _has_unsafe_path_syntax(parsed.path):
+        raise ValidationError(_MAP_EMBED_ERROR)
+    if not _has_allowed_map_embed_path(host, parsed.path, parsed.query):
         raise ValidationError(_MAP_EMBED_ERROR)
 
 

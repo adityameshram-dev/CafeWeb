@@ -156,6 +156,16 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 MEDIA_URL = 'media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+_num_proxies_raw = (os.getenv("DJANGO_NUM_PROXIES") or "").strip()
+try:
+    _NUM_PROXIES = int(_num_proxies_raw) if _num_proxies_raw else 0
+except ValueError as exc:
+    raise ImproperlyConfigured("DJANGO_NUM_PROXIES must be a non-negative integer.") from exc
+if _NUM_PROXIES < 0:
+    raise ImproperlyConfigured("DJANGO_NUM_PROXIES must be a non-negative integer.")
+
+# NOTE: Multi-worker production deployments must configure a shared CACHES
+# backend (e.g., Redis) so rate limits are not tracked per process in LocMemCache.
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework.authentication.SessionAuthentication",
@@ -172,6 +182,8 @@ REST_FRAMEWORK = {
         "reservation_create": "10/hour",
         "booking_cancel": "15/hour",
     },
+    # Default 0 ignores untrusted X-Forwarded-For headers when throttling.
+    "NUM_PROXIES": _NUM_PROXIES,
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": (
@@ -197,9 +209,16 @@ SESSION_COOKIE_SECURE = _env_bool("DJANGO_COOKIE_SECURE", not DEBUG)
 CSRF_COOKIE_SECURE = _env_bool("DJANGO_COOKIE_SECURE", not DEBUG)
 
 SECURE_SSL_REDIRECT = _env_bool("DJANGO_SECURE_SSL_REDIRECT", not DEBUG)
-SECURE_HSTS_SECONDS = int(
-    (os.getenv("DJANGO_SECURE_HSTS_SECONDS") or "").strip() or (0 if DEBUG else 31536000)
-)
+if _env_bool("DJANGO_TRUST_PROXY_SSL_HEADER", False):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+_hsts_raw = (os.getenv("DJANGO_SECURE_HSTS_SECONDS") or "").strip()
+try:
+    SECURE_HSTS_SECONDS = int(_hsts_raw) if _hsts_raw else (0 if DEBUG else 31536000)
+except ValueError as exc:
+    raise ImproperlyConfigured("DJANGO_SECURE_HSTS_SECONDS must be a non-negative integer.") from exc
+if SECURE_HSTS_SECONDS < 0:
+    raise ImproperlyConfigured("DJANGO_SECURE_HSTS_SECONDS must be a non-negative integer.")
 SECURE_HSTS_INCLUDE_SUBDOMAINS = _env_bool("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", not DEBUG)
 SECURE_HSTS_PRELOAD = _env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
 SECURE_CONTENT_TYPE_NOSNIFF = True
