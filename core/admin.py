@@ -9,7 +9,7 @@ class CafeSettingsAdmin(admin.ModelAdmin):
         ("Cafe identity", {"fields": ("name", "description", "logo")}),
         ("Contact", {"fields": ("address", "phone", "email", "map_embed_url")}),
         ("Hours", {"fields": ("opening_time", "closing_time", "is_open")}),
-        ("Reservations", {"fields": ("reservation_duration_minutes",)}),
+        ("Reservations", {"fields": ("reservation_duration_minutes", "cancellation_cutoff_hours")}),
     )
     readonly_fields = ("updated_at",)
 

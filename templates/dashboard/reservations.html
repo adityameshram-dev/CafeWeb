@@ -33,32 +33,29 @@
   </form>
 
   <div class="table-responsive">
-    <table class="table table-hover align-middle dashboard-table mb-0">
+    <table class="table table-sm table-hover align-middle dashboard-table mb-0">
       <thead>
         <tr>
           <th>Reference</th>
           <th>Customer</th>
-          <th>Phone</th>
           <th>Date / Time</th>
-          <th>Guests</th>
           <th>Table</th>
           <th>Status</th>
-          <th>Special Requests</th>
+          <th>Notes</th>
           <th>Action</th>
         </tr>
       </thead>
       <tbody>
         {% for item in page_obj %}
         <tr>
-          <td class="fw-semibold text-nowrap">{{ item.booking_reference }}</td>
+          <td class="fw-semibold text-nowrap small">{{ item.booking_reference }}</td>
           <td>
-            <div class="fw-medium">{{ item.customer_name }}</div>
-            <small class="text-muted-warm">{{ item.email }}</small>
+            <div class="fw-medium small">{{ item.customer_name }}</div>
+            <div class="text-muted-warm small">{{ item.phone }}</div>
+            <div class="text-muted-warm small">{{ item.email }}</div>
           </td>
-          <td class="text-nowrap">{{ item.phone }}</td>
           <td class="text-nowrap small">{{ item.booking_date }}<br>{{ item.booking_time|time:"H:i" }}&ndash;{{ item.end_time|time:"H:i" }}</td>
-          <td>{{ item.number_of_guests }}</td>
-          <td>{{ item.table.table_number }}</td>
+          <td class="small text-nowrap">{{ item.table.table_number }}<br><span class="text-muted-warm">{{ item.number_of_guests }} guests</span></td>
           <td><span class="badge {{ item.status|status_badge_class }} rounded-pill">{{ item.get_status_display }}</span></td>
           <td>
             {% if item.special_requests %}
@@ -74,18 +71,18 @@
             <form method="post" action="{% url 'dashboard_reservations' %}{% if redirect_query %}?{{ redirect_query }}{% endif %}" class="d-flex gap-1">
               {% csrf_token %}
               <input type="hidden" name="reservation" value="{{ item.id }}">
-              <select class="form-select form-select-sm" style="min-width:120px;" name="status" aria-label="Status for {{ item.booking_reference }}">
+              <select class="form-select form-select-sm" style="min-width:105px;" name="status" aria-label="Status for {{ item.booking_reference }}">
                 {% for value,label in statuses %}
                 <option value="{{ value }}" {% if item.status == value %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
               </select>
-              <button class="btn btn-sm btn-coffee" type="submit">Update</button>
+              <button class="btn btn-sm btn-coffee flex-shrink-0" type="submit">Update</button>
             </form>
           </td>
         </tr>
         {% empty %}
         <tr>
-          <td colspan="9" class="text-muted-warm text-center py-4">No reservations found.</td>
+          <td colspan="7" class="text-muted-warm text-center py-4">No reservations found.</td>
         </tr>
         {% endfor %}
       </tbody>

@@ -109,7 +109,9 @@ def cafe_context():
 def home(request):
     context = cafe_context()
     context.update({
-        "featured_items": MenuItem.objects.select_related("category").filter(is_available=True, is_featured=True)[:8],
+        "featured_items": MenuItem.objects.select_related("category").filter(
+            is_available=True, is_featured=True, category__is_active=True
+        )[:8],
         "offers": Offer.objects.filter(is_active=True, start_date__lte=timezone.localdate(), expiry_date__gte=timezone.localdate())[:6],
         "announcements": Announcement.objects.filter(is_active=True, publish_at__lte=timezone.now(), expiry_at__gt=timezone.now())[:5],
     })

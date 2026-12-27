@@ -387,13 +387,17 @@ def update_reservation(reservation_id: int, updates: dict) -> Reservation:
             or new_guests != current.number_of_guests
             or new_table.pk != current.table_id
         )
-        activating = (
+        reactivating = (
+            current.status not in Reservation.BLOCKING_STATUSES
+            and new_status in Reservation.BLOCKING_STATUSES
+        )
+        entering_blocking = (
             current.status != new_status
             and new_status in Reservation.BLOCKING_STATUSES
         )
         new_end_time = current.end_time
 
-        if schedule_changed or activating:
+        if schedule_changed or reactivating:
             cafe = CafeSettings.load()
             validated_end_time, _ = validate_booking_window(
                 cafe, new_date, new_time, new_guests
@@ -407,18 +411,22 @@ def update_reservation(reservation_id: int, updates: dict) -> Reservation:
             if new_date != current.booking_date or new_time != current.booking_time:
                 new_end_time = validated_end_time
 
-            if new_status in Reservation.BLOCKING_STATUSES and has_table_conflict(
+        if (
+            (schedule_changed or entering_blocking)
+            and new_status in Reservation.BLOCKING_STATUSES
+            and has_table_conflict(
                 new_table.pk,
                 new_date,
                 new_time,
                 new_end_time,
                 exclude_reservation_id=current.pk,
-            ):
-                raise ReservationError(
-                    "Cannot update reservation because the table has an overlapping booking.",
-                    code="conflict",
-                    http_status=409,
-                )
+            )
+        ):
+            raise ReservationError(
+                "Cannot update reservation because the table has an overlapping booking.",
+                code="conflict",
+                http_status=409,
+            )
 
         old_status = current.status
         for attr, value in filtered.items():

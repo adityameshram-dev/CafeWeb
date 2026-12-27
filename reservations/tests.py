@@ -1361,3 +1361,97 @@ class ThrottlingAPITests(TestCase):
         )
         self.assertEqual(blocked.status_code, 429)
 
+
+class FinalReviewReservationRegressionTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.cafe = CafeSettings.load()
+        self.cafe.opening_time = time(9, 0)
+        self.cafe.closing_time = time(22, 0)
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.is_open = True
+        self.cafe.save()
+        self.table = CafeTable.objects.create(table_number="R1", capacity=4)
+        self.staff = User.objects.create_user(
+            username="final_staff", password="StrongPass!2026", is_staff=True
+        )
+
+    def test_availability_api_rejects_huge_guests_without_500(self):
+        tomorrow = (timezone.localdate() + timedelta(days=1)).isoformat()
+        for bad_guests in ("0", "-5", "32768", str(10**25)):
+            with self.subTest(guests=bad_guests):
+                resp = self.client.get(
+                    f"/api/reservations/availability/?date={tomorrow}&time=12:00&guests={bad_guests}"
+                )
+                self.assertEqual(resp.status_code, 400)
+
+    def test_update_reservation_allows_pending_to_confirmed_when_closed_or_past_start(self):
+        today = timezone.localdate()
+        res = Reservation.objects.create(
+            customer_name="Past Pending",
+            email="past@example.com",
+            phone="9876543210",
+            booking_date=today - timedelta(days=1),
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+            table=self.table,
+            status=Reservation.Status.PENDING,
+        )
+        self.cafe.is_open = False
+        self.cafe.save()
+
+        self.client.force_login(self.staff)
+        resp = self.client.patch(
+            f"/api/reservations/admin/reservations/{res.pk}/",
+            {"status": "confirmed"},
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        res.refresh_from_db()
+        self.assertEqual(res.status, Reservation.Status.CONFIRMED)
+
+    def test_notification_sanitizes_subject_newlines_and_logs_recipient_type(self):
+        from django.core import mail
+        from smtplib import SMTPException
+        from reservations.notifications import (
+            send_contact_inquiry_notification,
+            send_reservation_notification,
+        )
+        from core.models import ContactInquiry
+
+        tomorrow = timezone.localdate() + timedelta(days=1)
+        res = Reservation.objects.create(
+            customer_name="NL Guest",
+            email="nl@example.com",
+            phone="9876543210",
+            booking_date=tomorrow,
+            booking_time=time(12, 0),
+            end_time=time(13, 30),
+            number_of_guests=2,
+            table=self.table,
+        )
+        inq = ContactInquiry.objects.create(
+            name="Alice",
+            email="alice@example.com",
+            subject="Hello\r\nWorld",
+            message="Testing line breaks.",
+        )
+        with override_settings(
+            EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+            CAFE_NOTIFICATION_EMAIL="owner@cafe.test",
+        ):
+            ok = send_contact_inquiry_notification(inq)
+            self.assertTrue(ok)
+            self.assertNotIn("\r", mail.outbox[0].subject)
+            self.assertNotIn("\n", mail.outbox[0].subject)
+
+            with patch("reservations.notifications.send_mail", side_effect=SMTPException("down")):
+                with self.assertLogs("reservations.notifications", level="ERROR") as cm:
+                    send_reservation_notification(res, "created")
+                self.assertEqual(cm.records[0].recipient_type, "customer")
+                self.assertEqual(cm.records[1].recipient_type, "owner")
+
+

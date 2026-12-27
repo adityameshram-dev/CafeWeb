@@ -69,7 +69,7 @@ def _has_allowed_map_embed_path(host: str, path: str, query: str) -> bool:
     if host == "www.google.com":
         return path == "/maps/embed" or path.startswith("/maps/embed/")
     if host == "maps.google.com":
-        if path in ("/maps", "/maps/") and "embed" in parse_qs(query).get("output", []):
+        if path in ("/maps", "/maps/") and parse_qs(query).get("output", []) == ["embed"]:
             return True
         return path in ("/maps/d/embed", "/maps/embed") or path.startswith(
             ("/maps/d/embed/", "/maps/embed/")

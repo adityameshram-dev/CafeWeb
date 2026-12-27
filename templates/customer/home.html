@@ -38,7 +38,7 @@
     {% for item in announcements %}
     <div>
       <strong class="d-inline-block me-1">{{ item.title }}</strong>
-      <span class="text-muted-warm small ms-1">({{ item.publish_at|date:"M j" }})</span>
+      <span class="text-muted-warm small ms-1 text-nowrap">({{ item.publish_at|date:"M j" }})</span>
       <p class="mb-0 mt-1">{{ item.message }}</p>
     </div>
     {% if not forloop.last %}<hr class="my-3">{% endif %}

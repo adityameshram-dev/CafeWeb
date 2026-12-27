@@ -52,6 +52,10 @@ def _format_reservation_details(reservation, cafe: CafeSettings) -> str:
     )
 
 
+def _clean_subject(value: str) -> str:
+    return " ".join(str(value).splitlines()).strip()
+
+
 def send_reservation_notification(
     reservation,
     event: NotificationEvent,
@@ -64,7 +68,7 @@ def send_reservation_notification(
 
     customer_email = (reservation.email or "").strip()
     if customer_email:
-        customer_subject = f"[{cafe.name}] {event_label} ({reservation.booking_reference})"
+        customer_subject = _clean_subject(f"[{cafe.name}] {event_label} ({reservation.booking_reference})")
         customer_body = (
             f"Hello {reservation.customer_name},\n\n"
             f"Your reservation status update: {event_label}.\n\n"
@@ -85,6 +89,7 @@ def send_reservation_notification(
                 extra={
                     "booking_reference": reservation.booking_reference,
                     "event": event,
+                    "recipient_type": "customer",
                 },
                 exc_info=True,
             )
@@ -93,7 +98,7 @@ def send_reservation_notification(
     if event in _OWNER_EVENTS:
         owner_recipients = _owner_recipients(cafe)
         if owner_recipients:
-            owner_subject = f"[{cafe.name}] Owner Notice: {event_label} ({reservation.booking_reference})"
+            owner_subject = _clean_subject(f"[{cafe.name}] Owner Notice: {event_label} ({reservation.booking_reference})")
             owner_body = (
                 f"Reservation event: {event_label}\n\n"
                 f"{details}"
@@ -114,6 +119,7 @@ def send_reservation_notification(
                     extra={
                         "booking_reference": reservation.booking_reference,
                         "event": event,
+                        "recipient_type": "owner",
                     },
                     exc_info=True,
                 )
@@ -133,7 +139,7 @@ def send_contact_inquiry_notification(inquiry) -> bool:
         return False
 
     from_email = getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@example.com")
-    subject = f"[{cafe.name}] New Contact Inquiry: {inquiry.subject}"
+    subject = _clean_subject(f"[{cafe.name}] New Contact Inquiry: {inquiry.subject}")
     body = (
         f"New contact inquiry received for {cafe.name}.\n\n"
         f"Name: {inquiry.name}\n"

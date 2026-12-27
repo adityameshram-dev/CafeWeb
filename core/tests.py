@@ -1721,21 +1721,24 @@ class Milestone7UITests(TestCase):
         self.assertNotIn("·", footer)
         self.assertNotIn("&middot;", footer)
 
-        # Tiny 1x1 PNG
+        # Tiny 1x1 PNG isolated inside a temporary MEDIA_ROOT
+        import tempfile
         png_bytes = (
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
             b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
             b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
         )
         cafe = CafeSettings.load()
-        cafe.logo.save("test_logo_m7.png", SimpleUploadedFile("test_logo_m7.png", png_bytes, content_type="image/png"))
-        try:
-            resp_logo = self.client.get("/")
-            self.assertEqual(resp_logo.status_code, 200)
-            self.assertContains(resp_logo, cafe.logo.url)
-        finally:
-            if cafe.logo:
-                cafe.logo.delete(save=True)
+        with tempfile.TemporaryDirectory() as tmp_media:
+            with override_settings(MEDIA_ROOT=tmp_media):
+                cafe.logo.save("test_logo_m7.png", SimpleUploadedFile("test_logo_m7.png", png_bytes, content_type="image/png"))
+                try:
+                    resp_logo = self.client.get("/")
+                    self.assertEqual(resp_logo.status_code, 200)
+                    self.assertContains(resp_logo, cafe.logo.url)
+                finally:
+                    if cafe.logo:
+                        cafe.logo.delete(save=True)
 
     def test_no_safe_filter_in_templates(self):
         from pathlib import Path
@@ -1867,3 +1870,45 @@ class Milestone8DeploymentReadinessTests(TestCase):
         ):
             with self.subTest(pin=pin):
                 self.assertIn(pin, reqs)
+
+
+class FinalReviewRegressionTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        CafeSettings.load()
+
+    def test_home_hides_featured_items_from_inactive_categories(self):
+        active_cat = Category.objects.create(name="Active Coffee", is_active=True)
+        inactive_cat = Category.objects.create(name="Hidden Drinks", is_active=False)
+        MenuItem.objects.create(
+            category=active_cat, name="Visible Featured", price="150.00", is_available=True, is_featured=True
+        )
+        MenuItem.objects.create(
+            category=inactive_cat, name="Hidden Featured", price="190.00", is_available=True, is_featured=True
+        )
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Visible Featured")
+        self.assertNotContains(resp, "Hidden Featured")
+
+    def test_map_embed_rejects_duplicate_output_query_param(self):
+        from django.core.exceptions import ValidationError
+        from core.validators import validate_map_embed_url
+
+        with self.assertRaises(ValidationError):
+            validate_map_embed_url("https://maps.google.com/maps?q=cafe&output=embed&output=html")
+
+    def test_dashboard_login_has_inline_favicon(self):
+        resp = self.client.get("/dashboard/login/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'rel="icon" type="image/svg+xml"')
+
+    def test_cafe_settings_admin_includes_cancellation_cutoff_hours(self):
+        from django.contrib import admin
+
+        model_admin = admin.site._registry[CafeSettings]
+        all_fields = [f for _, opts in model_admin.fieldsets for f in opts["fields"]]
+        self.assertIn("cancellation_cutoff_hours", all_fields)
+

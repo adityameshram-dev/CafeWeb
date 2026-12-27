@@ -43,9 +43,11 @@ class AvailabilityAPIView(APIView):
             booking_date = datetime.strptime(request.query_params.get("date", ""), "%Y-%m-%d").date()
             booking_time = datetime.strptime(request.query_params.get("time", ""), "%H:%M").time()
             guests = int(request.query_params.get("guests", 0))
+            if not 1 <= guests <= 32767:
+                raise ValueError("guests out of range")
         except (TypeError, ValueError):
             return Response(
-                {"detail": "Provide valid date (YYYY-MM-DD), time (HH:MM), and guests."},
+                {"detail": "Provide valid date (YYYY-MM-DD), time (HH:MM), and guests (1-32767)."},
                 status=400,
             )
 

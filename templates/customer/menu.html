@@ -8,14 +8,14 @@
       <p class="text-uppercase small fw-semibold text-muted-warm mb-1">Handcrafted daily</p>
       <h1 class="display-6 fw-bold mb-0">Our Menu</h1>
     </div>
-    <form method="get" class="d-flex flex-wrap gap-2" role="search">
+    <form method="get" class="d-flex flex-nowrap gap-2" role="search">
       {% if active_category_id %}
       <input type="hidden" name="category" value="{{ active_category_id }}">
       {% endif %}
-      <input class="form-control" style="min-width:220px;" type="search" name="q" value="{{ search_query }}" placeholder="Search coffee, food..." aria-label="Search menu">
-      <button class="btn btn-coffee" type="submit">Search</button>
+      <input class="form-control flex-grow-1" type="search" name="q" value="{{ search_query }}" placeholder="Search coffee, food..." aria-label="Search menu">
+      <button class="btn btn-coffee flex-shrink-0" type="submit">Search</button>
       {% if search_query or active_category_id %}
-      <a class="btn btn-outline-secondary" href="{% url 'menu' %}">Clear</a>
+      <a class="btn btn-outline-secondary flex-shrink-0" href="{% url 'menu' %}">Clear</a>
       {% endif %}
     </form>
   </div>
