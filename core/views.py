@@ -29,9 +29,17 @@ from .forms import (
     CafeTableForm,
     CategoryForm,
     ContactInquiryForm,
+    MenuItemCsvImportForm,
     MenuItemForm,
     OfferForm,
     ReservationCreateForm,
+)
+from menu.csv_import import (
+    SAMPLE_COLUMNS,
+    CsvUploadError,
+    execute_menu_import,
+    parse_menu_csv,
+    validate_preview_rows,
 )
 from menu.models import Category, MenuItem
 from offers.models import Offer
@@ -112,8 +120,8 @@ def home(request):
         "featured_items": MenuItem.objects.select_related("category").filter(
             is_available=True, is_featured=True, category__is_active=True
         )[:8],
-        "offers": Offer.objects.filter(is_active=True, start_date__lte=timezone.localdate(), expiry_date__gte=timezone.localdate())[:6],
-        "announcements": Announcement.objects.filter(is_active=True, publish_at__lte=timezone.now(), expiry_at__gt=timezone.now())[:5],
+        "offers": Offer.currently_active_qs()[:6],
+        "announcements": Announcement.currently_active_qs()[:5],
     })
     return render(request, "customer/home.html", context)
 
@@ -167,16 +175,14 @@ def menu(request):
 
 
 def offers(request):
-    today = timezone.localdate()
     context = cafe_context()
-    context["offers"] = Offer.objects.filter(is_active=True, start_date__lte=today, expiry_date__gte=today)
+    context["offers"] = Offer.currently_active_qs()
     return render(request, "customer/offers.html", context)
 
 
 def announcements(request):
-    now = timezone.now()
     context = cafe_context()
-    context["announcements"] = Announcement.objects.filter(is_active=True, publish_at__lte=now, expiry_at__gt=now)
+    context["announcements"] = Announcement.currently_active_qs()
     return render(request, "customer/announcements.html", context)
 
 
@@ -331,7 +337,7 @@ def dashboard(request):
         "pending_reservations": Reservation.objects.filter(status=Reservation.Status.PENDING).count(),
         "confirmed_reservations": Reservation.objects.filter(status=Reservation.Status.CONFIRMED).count(),
         "total_menu_items": MenuItem.objects.count(),
-        "active_offers": Offer.objects.filter(is_active=True, start_date__lte=today, expiry_date__gte=today).count(),
+        "active_offers": Offer.currently_active_qs().count(),
         "open_inquiries": ContactInquiry.objects.filter(is_resolved=False).count(),
         "today_reservations": Reservation.objects.filter(booking_date=today).select_related("table").order_by("booking_time"),
     })
@@ -413,6 +419,93 @@ def dashboard_menu(request, object_id=None):
             },
         )
     return _dashboard_crud(request, MenuItem, MenuItemForm, "dashboard/form.html", "dashboard_menu", "Menu item", object_id)
+
+
+_MENU_IMPORT_SESSION_KEY = "menu_csv_import_rows"
+
+
+@staff_only
+def dashboard_menu_import(request):
+    categories = Category.objects.all()
+    form = MenuItemCsvImportForm()
+    preview_rows = None
+    preview_summary = None
+    import_result = None
+
+    if request.method == "POST":
+        action = request.POST.get("action", "preview")
+
+        if action == "cancel":
+            request.session.pop(_MENU_IMPORT_SESSION_KEY, None)
+            messages.info(request, "CSV import cancelled.")
+            return redirect("dashboard_menu_import")
+
+        if action == "confirm":
+            raw_rows = request.session.pop(_MENU_IMPORT_SESSION_KEY, None)
+            if not raw_rows:
+                messages.error(request, "No pending CSV import found. Please upload your file again.")
+                return redirect("dashboard_menu_import")
+            import_result = execute_menu_import(raw_rows)
+            messages.success(
+                request,
+                f"Import complete: {import_result['created']} created, "
+                f"{import_result['skipped']} skipped, {import_result['failed']} failed.",
+            )
+            return render(
+                request,
+                "dashboard/menu_import.html",
+                {
+                    **cafe_context(),
+                    "form": form,
+                    "categories": categories,
+                    "import_result": import_result,
+                },
+            )
+
+        form = MenuItemCsvImportForm(request.POST, request.FILES)
+        if form.is_valid():
+            try:
+                raw_rows = parse_menu_csv(form.cleaned_data["csv_file"])
+            except CsvUploadError as exc:
+                form.add_error("csv_file", str(exc))
+                request.session.pop(_MENU_IMPORT_SESSION_KEY, None)
+            else:
+                preview_rows, preview_summary = validate_preview_rows(raw_rows)
+                request.session[_MENU_IMPORT_SESSION_KEY] = raw_rows
+        else:
+            request.session.pop(_MENU_IMPORT_SESSION_KEY, None)
+
+    return render(
+        request,
+        "dashboard/menu_import.html",
+        {
+            **cafe_context(),
+            "form": form,
+            "categories": categories,
+            "preview_rows": preview_rows,
+            "preview_summary": preview_summary,
+            "import_result": import_result,
+        },
+    )
+
+
+@staff_only
+def dashboard_menu_import_sample(request):
+    response = HttpResponse(content_type="text/csv; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="menu_import_sample.csv"'
+    writer = csv.writer(response)
+    writer.writerow(SAMPLE_COLUMNS)
+    first_cat = Category.objects.order_by("display_order", "name").values_list("name", flat=True).first()
+    sample_category = first_cat or "Coffee"
+    writer.writerow([
+        "House Cappuccino",
+        "Velvety steamed milk over double espresso.",
+        sample_category,
+        "180.00",
+        "true",
+        "false",
+    ])
+    return response
 
 
 @staff_only

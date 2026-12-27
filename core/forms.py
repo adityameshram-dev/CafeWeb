@@ -67,14 +67,22 @@ class MenuItemForm(BootstrapFormMixin, forms.ModelForm):
 class OfferForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Offer
-        fields = ("name", "description", "discount_type", "discount_value", "start_date", "expiry_date", "is_active")
-        widgets = {"start_date": forms.DateInput(attrs={"type": "date"}), "expiry_date": forms.DateInput(attrs={"type": "date"})}
+        fields = (
+            "name", "description", "discount_type", "discount_value",
+            "start_date", "start_time", "expiry_date", "expiry_time", "is_active",
+        )
+        widgets = {
+            "start_date": forms.DateInput(attrs={"type": "date"}),
+            "start_time": forms.TimeInput(attrs={"type": "time"}),
+            "expiry_date": forms.DateInput(attrs={"type": "date"}),
+            "expiry_time": forms.TimeInput(attrs={"type": "time"}),
+        }
 
 
 class AnnouncementForm(BootstrapFormMixin, forms.ModelForm):
     class Meta:
         model = Announcement
-        fields = ("title", "message", "publish_at", "expiry_at", "is_active")
+        fields = ("title", "message", "publish_at", "expiry_at", "is_active", "offer")
         widgets = {
             "publish_at": forms.DateTimeInput(attrs={"type": "datetime-local"}),
             "expiry_at": forms.DateTimeInput(attrs={"type": "datetime-local"}),
@@ -119,3 +127,21 @@ class ContactInquiryForm(BootstrapFormMixin, forms.ModelForm):
         if not phone:
             return ""
         return normalize_phone(phone)
+
+
+class MenuItemCsvImportForm(BootstrapFormMixin, forms.Form):
+    csv_file = forms.FileField(
+        label="CSV File",
+        help_text="Upload a UTF-8 .csv file (max 1 MB, up to 500 menu items).",
+        widget=forms.ClearableFileInput(attrs={"accept": ".csv,text/csv"}),
+    )
+
+    def clean_csv_file(self):
+        upload = self.cleaned_data["csv_file"]
+        name = (getattr(upload, "name", "") or "").lower()
+        if not name.endswith(".csv"):
+            raise forms.ValidationError("Please upload a .csv file.")
+        if upload.size > 1 * 1024 * 1024:
+            raise forms.ValidationError("CSV file must be 1 MB or smaller.")
+        return upload
+

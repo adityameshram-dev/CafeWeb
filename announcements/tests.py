@@ -96,3 +96,71 @@ class AnnouncementValidationTests(TestCase):
                     publish_at=self.now,
                     expiry_at=self.now - timedelta(hours=1),
                 )
+
+
+class AnnouncementLifecycleTests(TestCase):
+    def setUp(self):
+        self.now = timezone.now()
+        self.api = APIClient()
+
+    def test_scheduled_published_expired_and_inactive_statuses(self):
+        scheduled = Announcement.objects.create(
+            title="Scheduled",
+            message="Scheduled announcement",
+            publish_at=self.now + timedelta(hours=1),
+            expiry_at=self.now + timedelta(hours=2),
+            is_active=True,
+        )
+        published = Announcement.objects.create(
+            title="Published",
+            message="Published announcement",
+            publish_at=self.now,
+            expiry_at=self.now + timedelta(hours=1),
+            is_active=True,
+        )
+        expired = Announcement.objects.create(
+            title="Expired",
+            message="Expired announcement",
+            publish_at=self.now - timedelta(hours=2),
+            expiry_at=self.now - timedelta(hours=1),
+            is_active=True,
+        )
+        inactive = Announcement.objects.create(
+            title="Inactive",
+            message="Inactive announcement",
+            publish_at=self.now - timedelta(hours=1),
+            expiry_at=self.now + timedelta(hours=1),
+            is_active=False,
+        )
+
+        self.assertEqual(scheduled.get_lifecycle_status(self.now), Announcement.LifecycleStatus.SCHEDULED)
+        self.assertEqual(published.get_lifecycle_status(self.now), Announcement.LifecycleStatus.PUBLISHED)
+        self.assertEqual(expired.get_lifecycle_status(self.now), Announcement.LifecycleStatus.EXPIRED)
+        self.assertEqual(inactive.get_lifecycle_status(self.now), Announcement.LifecycleStatus.UNPUBLISHED)
+
+    def test_public_api_excludes_scheduled_expired_and_inactive_announcements(self):
+        scheduled = Announcement.objects.create(
+            title="Future News",
+            message="Not public yet",
+            publish_at=self.now + timedelta(minutes=1),
+            expiry_at=self.now + timedelta(hours=1),
+        )
+        Announcement.objects.create(
+            title="Live News",
+            message="Public now",
+            publish_at=self.now - timedelta(minutes=1),
+            expiry_at=self.now + timedelta(hours=1),
+        )
+        Announcement.objects.create(
+            title="Past News",
+            message="No longer public",
+            publish_at=self.now - timedelta(hours=2),
+            expiry_at=self.now - timedelta(minutes=1),
+        )
+
+        response = self.api.get("/api/announcements/")
+        self.assertEqual(response.status_code, 200)
+        names = [item["title"] for item in response.data["results"]]
+        self.assertIn("Live News", names)
+        self.assertNotIn(scheduled.title, names)
+        self.assertNotIn("Past News", names)

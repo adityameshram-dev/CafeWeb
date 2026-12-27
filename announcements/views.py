@@ -14,13 +14,11 @@ class PublicAnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = Announcement.objects.all()
 
     def get_queryset(self):
-        now = timezone.now()
-        return super().get_queryset().filter(is_active=True, publish_at__lte=now, expiry_at__gt=now)
+        return Announcement.currently_active_qs()
 
     @action(detail=False, methods=["get"])
     def active(self, request):
-        now = timezone.now()
-        queryset = Announcement.objects.filter(is_active=True, publish_at__lte=now, expiry_at__gt=now)
+        queryset = Announcement.currently_active_qs()
         page = self.paginate_queryset(queryset)
         serializer = self.get_serializer(page or queryset, many=True)
         return self.get_paginated_response(serializer.data) if page is not None else Response(serializer.data)

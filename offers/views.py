@@ -15,16 +15,27 @@ class PublicOfferViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ("name", "description")
 
     def get_queryset(self):
-        today = timezone.localdate()
-        return super().get_queryset().filter(is_active=True, start_date__lte=today, expiry_date__gte=today)
+        return Offer.currently_active_qs()
 
     @action(detail=False, methods=["get"])
     def active(self, request):
-        today = timezone.localdate()
-        queryset = Offer.objects.filter(is_active=True, start_date__lte=today, expiry_date__gte=today)
+        queryset = Offer.currently_active_qs()
         page = self.paginate_queryset(queryset)
         serializer = self.get_serializer(page or queryset, many=True)
         return self.get_paginated_response(serializer.data) if page is not None else Response(serializer.data)
+
+    @action(detail=True, methods=["post"])
+    def validate(self, request, pk=None):
+        offer = Offer.objects.filter(pk=pk).first()
+        if offer is None:
+            return Response({"detail": "Offer not found.", "code": "offer_not_found"}, status=404)
+        if not offer.is_available_at():
+            status = offer.get_lifecycle_status()
+            return Response(
+                {"detail": "Offer is not currently available.", "code": status},
+                status=400,
+            )
+        return Response({"detail": "Offer is currently available.", "code": "available", "offer": self.get_serializer(offer).data})
 
 
 class AdminOfferViewSet(viewsets.ModelViewSet):

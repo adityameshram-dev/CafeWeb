@@ -1,0 +1,206 @@
+{% extends "dashboard/base.html" %}
+{% load cafe_extras %}
+{% block title %}Bulk Import Menu Items | Cafe Dashboard{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
+  <div>
+    <h1 class="h2 fw-bold mb-1">Bulk Import Menu Items</h1>
+    <p class="text-muted-warm small mb-0">Upload a CSV file, review every row, and import valid menu items safely.</p>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-outline-coffee btn-sm" href="{% url 'dashboard_menu_import_sample' %}">Download Sample CSV</a>
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'dashboard_menu' %}">&larr; Back to Menu</a>
+  </div>
+</div>
+
+{% if not categories %}
+<div class="alert alert-warning" role="alert">
+  No categories exist yet. <a class="alert-link" href="{% url 'dashboard_categories' %}">Create categories</a> before
+  importing menu items.
+</div>
+{% endif %}
+
+<div class="cafe-card p-4 mb-4">
+  <h2 class="h5 fw-bold mb-2">CSV Format Guide</h2>
+  <p class="small text-muted-warm mb-2">
+    UTF-8 encoded <code>.csv</code> file, max <strong>1 MB</strong> and <strong>500 rows</strong>.
+    Categories are matched by name (case-insensitive) against existing categories; unknown categories are rejected.
+  </p>
+  <div class="d-flex flex-wrap gap-2 small mb-2">
+    <span class="badge text-bg-dark">Required: name</span>
+    <span class="badge text-bg-dark">Required: category</span>
+    <span class="badge text-bg-dark">Required: price</span>
+    <span class="badge text-bg-light border">Optional: description</span>
+    <span class="badge text-bg-light border">Optional: is_available (default: true)</span>
+    <span class="badge text-bg-light border">Optional: is_featured (default: false)</span>
+  </div>
+  <p class="small text-muted-warm mb-0">
+    Boolean columns accept <code>true/false</code>, <code>yes/no</code>, or <code>1/0</code>. Images are uploaded later
+    via single-item Edit.
+  </p>
+</div>
+
+{% if import_result %}
+<div class="cafe-card p-4 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="h5 fw-bold mb-0">Import Summary</h2>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-coffee btn-sm" href="{% url 'dashboard_menu' %}">View Menu Items</a>
+      <a class="btn btn-outline-coffee btn-sm" href="{% url 'dashboard_menu_import' %}">Import Another CSV</a>
+    </div>
+  </div>
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+      <div class="cafe-surface p-3 text-center">
+        <div class="small text-muted-warm text-uppercase">Total Rows</div>
+        <div class="fs-3 fw-bold">{{ import_result.total }}</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="cafe-surface p-3 text-center">
+        <div class="small text-success text-uppercase">Created</div>
+        <div class="fs-3 fw-bold text-success">{{ import_result.created }}</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="cafe-surface p-3 text-center">
+        <div class="small text-warning-emphasis text-uppercase">Skipped</div>
+        <div class="fs-3 fw-bold text-warning-emphasis">{{ import_result.skipped }}</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="cafe-surface p-3 text-center">
+        <div class="small text-danger text-uppercase">Failed</div>
+        <div class="fs-3 fw-bold text-danger">{{ import_result.failed }}</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="table-responsive">
+    <table class="table table-sm table-hover align-middle dashboard-table mb-0">
+      <thead>
+        <tr>
+          <th>Row</th>
+          <th>Name</th>
+          <th>Category</th>
+          <th>Outcome</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in import_result.results %}
+        <tr>
+          <td class="text-nowrap">{{ row.row_number }}</td>
+          <td class="fw-medium">{{ row.name }}</td>
+          <td>{{ row.category_name|default:"-" }}</td>
+          <td>
+            {% if row.outcome == "created" %}
+            <span class="badge text-bg-success rounded-pill">Created</span>
+            {% elif row.outcome == "skipped" %}
+            <span class="badge text-bg-warning rounded-pill">Skipped</span>
+            {% else %}
+            <span class="badge text-bg-danger rounded-pill">Failed</span>
+            {% endif %}
+          </td>
+          <td class="small">{{ row.detail }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+{% if preview_rows %}
+<div class="cafe-card p-4 mb-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <h2 class="h5 fw-bold mb-0">Import Preview</h2>
+    <div class="d-flex flex-wrap gap-2">
+      <span class="badge text-bg-secondary rounded-pill px-3 py-2">Total: {{ preview_summary.total }}</span>
+      <span class="badge text-bg-success rounded-pill px-3 py-2">Ready: {{ preview_summary.ready }}</span>
+      <span class="badge text-bg-warning rounded-pill px-3 py-2">Skip (Duplicate): {{ preview_summary.skip }}</span>
+      <span class="badge text-bg-danger rounded-pill px-3 py-2">Errors: {{ preview_summary.error }}</span>
+    </div>
+  </div>
+
+  <div class="table-responsive mb-4">
+    <table class="table table-sm table-hover align-middle dashboard-table mb-0">
+      <thead>
+        <tr>
+          <th>Row</th>
+          <th>Name</th>
+          <th>Category</th>
+          <th>Price</th>
+          <th>Available</th>
+          <th>Featured</th>
+          <th>Status</th>
+          <th>Validation / Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in preview_rows %}
+        <tr class="{% if row.status == 'error' %}table-danger{% elif row.status == 'skip' %}table-warning{% endif %}">
+          <td class="text-nowrap">{{ row.row_number }}</td>
+          <td class="fw-medium">{{ row.name|default:"(blank)" }}</td>
+          <td>{{ row.category_name|default:"(blank)" }}</td>
+          <td class="text-nowrap">{% if row.price is not None %}{{ row.price|format_price }}{% else %}{{
+            row.raw_price|default:"(blank)" }}{% endif %}</td>
+          <td>{{ row.is_available|yesno:"Yes,No" }}</td>
+          <td>{{ row.is_featured|yesno:"Yes,No" }}</td>
+          <td>
+            {% if row.status == "ready" %}
+            <span class="badge text-bg-success rounded-pill">Ready</span>
+            {% elif row.status == "skip" %}
+            <span class="badge text-bg-warning rounded-pill">Duplicate</span>
+            {% else %}
+            <span class="badge text-bg-danger rounded-pill">Error</span>
+            {% endif %}
+          </td>
+          <td class="small">
+            {% if row.errors %}
+            <ul class="mb-0 ps-3 text-danger">
+              {% for err in row.errors %}
+              <li>{{ err }}</li>
+              {% endfor %}
+            </ul>
+            {% elif row.reason %}
+            {{ row.reason }}
+            {% else %}
+            <span class="text-success">Valid</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="d-flex flex-wrap gap-2">
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="confirm">
+      <button class="btn btn-coffee" type="submit" {% if preview_summary.ready == 0 %} disabled{% endif %}>
+        Confirm Import ({{ preview_summary.ready }} valid row{{ preview_summary.ready|pluralize }})
+      </button>
+    </form>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="action" value="cancel">
+      <button class="btn btn-outline-secondary" type="submit">Cancel</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+{% if not preview_rows %}
+<div class="cafe-card p-4">
+  <h2 class="h5 fw-bold mb-3">Upload CSV File</h2>
+  <form method="post" enctype="multipart/form-data">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="preview">
+    {% include "includes/form_fields.html" %}
+    <button class="btn btn-coffee" type="submit">Upload &amp; Preview</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

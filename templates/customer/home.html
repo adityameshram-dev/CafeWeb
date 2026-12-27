@@ -24,7 +24,7 @@
       {% else %}
       <span class="badge text-bg-secondary rounded-pill px-3 py-2">Currently Closed</span>
       {% endif %}
-      <span class="small text-muted-warm">Hours: <strong class="text-dark">{{ cafe.opening_time|time:"H:i" }} &ndash; {{ cafe.closing_time|time:"H:i" }}</strong></span>
+      <span class="small text-muted-warm">Hours: <strong class="text-dark">{{ cafe.opening_time|time:"H:i" }} &ndash; {{cafe.closing_time|time:"H:i" }}</strong></span>
     </div>
     {% if cafe.address %}
     <div class="small text-muted-warm">{{ cafe.address }}</div>
@@ -37,11 +37,13 @@
   <section class="cafe-announcement-banner p-4 mb-5" aria-label="Latest announcements">
     {% for item in announcements %}
     <div>
+      <span class="badge text-bg-light rounded-pill me-2">ANNOUNCEMENT</span>
       <strong class="d-inline-block me-1">{{ item.title }}</strong>
-      <span class="text-muted-warm small ms-1 text-nowrap">({{ item.publish_at|date:"M j" }})</span>
+      <span class="text-muted-warm small ms-1 text-nowrap">Published {{ item.publish_at|date:"M j, Y H:i" }} IST</span>
       <p class="mb-0 mt-1">{{ item.message }}</p>
     </div>
-    {% if not forloop.last %}<hr class="my-3">{% endif %}
+    {% if not forloop.last %}
+    <hr class="my-3">{% endif %}
     {% endfor %}
   </section>
   {% endif %}
@@ -62,10 +64,11 @@
           <img class="item-image" src="{{ item.image.url }}" alt="{{ item.name }}" loading="lazy">
           {% else %}
           <div class="menu-thumb-placeholder" aria-hidden="true">
-            <svg width="48" height="48" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 24h28v14c0 7.7-6.3 14-14 14s-14-6.3-14-14V24z"/>
-              <path d="M42 28h5a5 5 0 0 1 0 10h-5"/>
-              <path d="M22 15c0-3 3-3 3-6M32 15c0-3 3-3 3-6"/>
+            <svg width="48" height="48" viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-width="2.5"
+              stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 24h28v14c0 7.7-6.3 14-14 14s-14-6.3-14-14V24z" />
+              <path d="M42 28h5a5 5 0 0 1 0 10h-5" />
+              <path d="M22 15c0-3 3-3 3-6M32 15c0-3 3-3 3-6" />
             </svg>
           </div>
           {% endif %}
@@ -84,7 +87,8 @@
       </div>
       {% empty %}
       <div class="col-12">
-        <div class="cafe-surface p-4 text-center text-muted-warm">No featured dishes yet. Browse our full menu to see what is brewing.</div>
+        <div class="cafe-surface p-4 text-center text-muted-warm">No featured dishes yet. Browse our full menu to see
+          what is brewing.</div>
       </div>
       {% endfor %}
     </div>
@@ -104,11 +108,17 @@
       <div class="col-12 col-md-6">
         <article class="cafe-card cafe-card-hover p-4 h-100 d-flex flex-column">
           <div class="d-flex justify-content-between align-items-start gap-3 mb-2">
-            <h3 class="h4 fw-bold mb-0">{{ offer.name }}</h3>
+            <div>
+              <p class="text-uppercase small fw-semibold text-muted-warm mb-1">OFFER</p>
+              <h3 class="h4 fw-bold mb-0">{{ offer.name }}</h3>
+            </div>
             <span class="badge badge-crema rounded-pill px-3 py-2 flex-shrink-0">{{ offer|format_discount }}</span>
           </div>
           <p class="text-muted-warm mb-3">{{ offer.description }}</p>
-          <div class="mt-auto small text-muted-warm">Valid through {{ offer.expiry_date|date:"M j, Y" }}</div>
+          <div class="mt-auto small text-muted-warm">
+            Valid {{ offer.start_date|date:"M j, Y" }} {{ offer.start_time|time:"H:i" }}
+            &ndash; {{ offer.expiry_date|date:"M j, Y" }} {{ offer.expiry_time|time:"H:i" }} IST
+          </div>
         </article>
       </div>
       {% endfor %}
