@@ -1935,3 +1935,183 @@ class DatabaseSettingsTests(SimpleTestCase):
         self.assertFalse(parsed["default"]["CONN_HEALTH_CHECKS"])
 
 
+class DashboardQueryCountTests(TestCase):
+    def setUp(self):
+        from .models import ContactInquiry
+
+        self.cafe = CafeSettings.load()
+        self.staff_user = User.objects.create_user(
+            username="dashqstaff", password="StrongPass!2026", is_staff=True
+        )
+        self.client.force_login(self.staff_user)
+        self.table = CafeTable.objects.create(table_number="Q1", capacity=4)
+        today = timezone.localdate()
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Pending Guest",
+            email="p@example.com",
+            phone="9876543210",
+            booking_date=today,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Confirmed Guest",
+            email="c@example.com",
+            phone="9876543211",
+            booking_date=today + timedelta(days=1),
+            booking_time="14:00",
+            end_time="15:30",
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+        self.cat_coffee = Category.objects.create(name="Coffee")
+        self.cat_tea = Category.objects.create(name="Tea")
+        MenuItem.objects.create(category=self.cat_coffee, name="Latte", price="150")
+        Offer.objects.create(
+            name="Happy Hour",
+            description="Test offer",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value="10.00",
+            start_date=today,
+            expiry_date=today + timedelta(days=5),
+            is_active=True,
+        )
+        for i in range(22):
+            ContactInquiry.objects.create(
+                name=f"Sender {i}",
+                email=f"sender{i}@example.com",
+                subject=f"Subject {i}",
+                message="Hello",
+                is_resolved=(i % 2 == 0),
+            )
+
+    def test_dashboard_query_count_and_context(self):
+        # 2 auth (session + user) + 1 CafeSettings + 1 Reservation aggregate
+        # + 1 MenuItem count + 1 Offer count + 1 ContactInquiry count + 1 today_reservations = 8
+        with self.assertNumQueries(8):
+            resp = self.client.get("/dashboard/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_reservations"], 2)
+        self.assertEqual(resp.context["pending_reservations"], 1)
+        self.assertEqual(resp.context["confirmed_reservations"], 1)
+        self.assertEqual(resp.context["total_menu_items"], 1)
+        self.assertEqual(resp.context["active_offers"], 1)
+        self.assertEqual(resp.context["open_inquiries"], 11)
+        self.assertEqual(len(resp.context["today_reservations"]), 1)
+
+    def test_dashboard_inquiries_query_count_and_pagination_edge_cases(self):
+        # 2 auth + 1 CafeSettings + 1 conditional aggregate + 1 page query = 5
+        with self.assertNumQueries(5):
+            resp = self.client.get("/dashboard/inquiries/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_count"], 22)
+        self.assertEqual(resp.context["open_count"], 11)
+        self.assertEqual(resp.context["resolved_count"], 11)
+        self.assertEqual(resp.context["page_obj"].number, 1)
+        self.assertEqual(resp.context["page_obj"].paginator.count, 22)
+        self.assertEqual(len(resp.context["page_obj"].object_list), 20)
+
+        with self.assertNumQueries(5):
+            open_resp = self.client.get("/dashboard/inquiries/?status=open")
+        self.assertEqual(open_resp.status_code, 200)
+        self.assertEqual(open_resp.context["page_obj"].paginator.count, 11)
+        self.assertEqual(len(open_resp.context["page_obj"].object_list), 11)
+
+        with self.assertNumQueries(5):
+            resolved_resp = self.client.get("/dashboard/inquiries/?status=resolved")
+        self.assertEqual(resolved_resp.status_code, 200)
+        self.assertEqual(resolved_resp.context["page_obj"].paginator.count, 11)
+
+        # Out-of-range page clamps to last page; invalid page returns page 1
+        out_of_range = self.client.get("/dashboard/inquiries/?page=999")
+        self.assertEqual(out_of_range.status_code, 200)
+        self.assertEqual(out_of_range.context["page_obj"].number, 2)
+        self.assertEqual(len(out_of_range.context["page_obj"].object_list), 2)
+
+        invalid_page = self.client.get("/dashboard/inquiries/?page=abc")
+        self.assertEqual(invalid_page.status_code, 200)
+        self.assertEqual(invalid_page.context["page_obj"].number, 1)
+        self.assertEqual(len(invalid_page.context["page_obj"].object_list), 20)
+
+    def test_dashboard_menu_evaluates_categories_once_and_paginates(self):
+        for i in range(24):
+            MenuItem.objects.create(
+                category=self.cat_coffee,
+                name=f"Brew Item {i:02d}",
+                description="Rich coffee brew",
+                price="140",
+                is_available=True,
+            )
+
+        # 2 auth + 1 CafeSettings + 1 Category list + 1 MenuItem count + 1 MenuItem page = 6
+        with self.assertNumQueries(6):
+            resp = self.client.get("/dashboard/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.context["page_obj"].object_list), 20)
+        self.assertEqual(resp.context["page_obj"].paginator.count, 25)
+        self.assertEqual(len(resp.context["items"]), 20)
+
+        # Preserves q and category filters in page 2 link
+        filtered = self.client.get(
+            f"/dashboard/menu/?q=Brew&category={self.cat_coffee.pk}"
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.context["page_obj"].paginator.count, 24)
+        self.assertContains(
+            filtered,
+            f"?page=2&amp;q=Brew&amp;category={self.cat_coffee.pk}",
+        )
+
+        # Page 2 returns remaining 4 items
+        page2 = self.client.get(
+            f"/dashboard/menu/?page=2&q=Brew&category={self.cat_coffee.pk}"
+        )
+        self.assertEqual(page2.status_code, 200)
+        self.assertEqual(len(page2.context["page_obj"].object_list), 4)
+
+    def test_dashboard_menu_post_valid_and_invalid_category(self):
+        valid_resp = self.client.post(
+            "/dashboard/menu/",
+            {
+                "category": self.cat_tea.pk,
+                "name": "Jasmine Tea",
+                "description": "Fragrant green tea",
+                "price": "110.00",
+                "is_available": True,
+                "is_featured": False,
+            },
+        )
+        self.assertEqual(valid_resp.status_code, 302)
+        self.assertTrue(
+            MenuItem.objects.filter(name="Jasmine Tea", category=self.cat_tea).exists()
+        )
+
+        invalid_resp = self.client.post(
+            "/dashboard/menu/",
+            {
+                "category": 999999,
+                "name": "Bad Category Item",
+                "description": "Should fail",
+                "price": "110.00",
+                "is_available": True,
+            },
+        )
+        self.assertEqual(invalid_resp.status_code, 200)
+        self.assertTrue(invalid_resp.context["form"].errors.get("category"))
+        self.assertFalse(MenuItem.objects.filter(name="Bad Category Item").exists())
+
+    def test_dashboard_menu_thumbnail_attributes(self):
+        MenuItem.objects.filter(name="Latte").update(image="menu/latte.jpg")
+        resp = self.client.get("/dashboard/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'loading="lazy"')
+        self.assertContains(resp, 'width="48"')
+        self.assertContains(resp, 'height="48"')
+        self.assertContains(resp, 'decoding="async"')
+
+
+

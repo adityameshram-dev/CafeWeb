@@ -9,7 +9,7 @@ from django.contrib import messages
 from django.contrib.auth.views import LoginView, redirect_to_login
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import ProtectedError, Q
+from django.db.models import Count, ProtectedError, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -331,11 +331,16 @@ class ThrottledLoginView(LoginView):
 @staff_only
 def dashboard(request):
     today = timezone.localdate()
+    reservation_counts = Reservation.objects.aggregate(
+        total=Count("id"),
+        pending=Count("id", filter=Q(status=Reservation.Status.PENDING)),
+        confirmed=Count("id", filter=Q(status=Reservation.Status.CONFIRMED)),
+    )
     context = cafe_context()
     context.update({
-        "total_reservations": Reservation.objects.count(),
-        "pending_reservations": Reservation.objects.filter(status=Reservation.Status.PENDING).count(),
-        "confirmed_reservations": Reservation.objects.filter(status=Reservation.Status.CONFIRMED).count(),
+        "total_reservations": reservation_counts["total"],
+        "pending_reservations": reservation_counts["pending"],
+        "confirmed_reservations": reservation_counts["confirmed"],
         "total_menu_items": MenuItem.objects.count(),
         "active_offers": Offer.currently_active_qs().count(),
         "open_inquiries": ContactInquiry.objects.filter(is_resolved=False).count(),
@@ -394,28 +399,39 @@ def dashboard_menu(request, object_id=None):
                 return redirect("dashboard_menu")
         else:
             form = MenuItemForm()
-        categories = Category.objects.all()
+        categories = list(Category.objects.all())
+        form.fields["category"].widget.choices = [("", "---------")] + [
+            (c.pk, str(c)) for c in categories
+        ]
         items = MenuItem.objects.select_related("category").all()
         raw_q = request.GET.get("q", "").strip()
         raw_category = request.GET.get("category", "").strip()
         selected_category = None
+        active_filters = {}
         if raw_q:
             items = items.filter(Q(name__icontains=raw_q) | Q(description__icontains=raw_q))
+            active_filters["q"] = raw_q
         if raw_category:
             category_id = _parse_positive_int(raw_category)
             if category_id is not None:
                 items = items.filter(category_id=category_id)
                 selected_category = category_id
+                active_filters["category"] = str(category_id)
+        paginator = Paginator(items, 20)
+        page_obj = paginator.get_page(request.GET.get("page"))
+        filter_query = urlencode(active_filters)
         return render(
             request,
             "dashboard/menu.html",
             {
                 **cafe_context(),
                 "form": form,
-                "items": items,
+                "items": page_obj,
+                "page_obj": page_obj,
                 "categories": categories,
                 "selected_category": selected_category,
                 "search_query": raw_q,
+                "filter_query": filter_query,
             },
         )
     return _dashboard_crud(request, MenuItem, MenuItemForm, "dashboard/form.html", "dashboard_menu", "Menu item", object_id)
@@ -724,19 +740,33 @@ def dashboard_inquiries(request):
             messages.error(request, "Invalid action.")
         return redirect(redirect_url)
 
+    counts = ContactInquiry.objects.aggregate(
+        total=Count("id"),
+        open=Count("id", filter=Q(is_resolved=False)),
+        resolved=Count("id", filter=Q(is_resolved=True)),
+    )
+    status_key = active_filters.get("status", "")
+    if status_key == "open":
+        matching_count = counts["open"]
+    elif status_key == "resolved":
+        matching_count = counts["resolved"]
+    else:
+        matching_count = counts["total"]
+
     paginator = Paginator(inquiries, 20)
+    paginator.__dict__["count"] = matching_count
     page_obj = paginator.get_page(request.GET.get("page"))
 
     return render(request, "dashboard/inquiries.html", {
         **cafe_context(),
         "inquiries": page_obj,
         "page_obj": page_obj,
-        "status_filter": active_filters.get("status", ""),
+        "status_filter": status_key,
         "filter_query": filter_query,
         "redirect_query": redirect_query,
-        "open_count": ContactInquiry.objects.filter(is_resolved=False).count(),
-        "resolved_count": ContactInquiry.objects.filter(is_resolved=True).count(),
-        "total_count": ContactInquiry.objects.count(),
+        "open_count": counts["open"],
+        "resolved_count": counts["resolved"],
+        "total_count": counts["total"],
     })
 
 
