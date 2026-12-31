@@ -2431,6 +2431,58 @@ class CacheLayerTests(TestCase):
         self.assertIsInstance(cached.opening_time, dt_time)
         self.assertIsInstance(cached.closing_time, dt_time)
 
+    def test_admin_cafe_api_bypasses_cache_for_get_and_patch(self):
+        from datetime import time as dt_time
+
+        admin_user = User.objects.create_superuser(
+            username="cacheadmin",
+            email="cacheadmin@example.com",
+            password="StrongPass!2026",
+        )
+        self.client.force_login(admin_user)
+
+        # Prime cache with stale state (name="Warm Roast", is_open=True, opening_time=09:00)
+        cached_before = CafeSettings.load()
+        self.assertEqual(cached_before.name, "Warm Roast")
+        self.assertTrue(cached_before.is_open)
+
+        # Update DB directly bypassing post_save signal (simulates multi-worker stale cache)
+        CafeSettings.objects.filter(pk=1).update(
+            name="DB Fresh Name",
+            is_open=False,
+            opening_time=dt_time(11, 0),
+        )
+
+        get_resp = self.client.get("/api/admin/cafe/")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(get_resp.json()["is_open"])
+        self.assertEqual(get_resp.json()["opening_time"], "11:00:00")
+
+        # PATCH only description; fresh DB fields must not revert to stale cached values
+        patch_resp = self.client.patch(
+            "/api/admin/cafe/",
+            {"description": "Updated via API"},
+            content_type="application/json",
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.json()["description"], "Updated via API")
+        self.assertEqual(patch_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(patch_resp.json()["is_open"])
+        self.assertEqual(patch_resp.json()["opening_time"], "11:00:00")
+
+        fresh_row = CafeSettings.objects.get(pk=1)
+        self.assertEqual(fresh_row.name, "DB Fresh Name")
+        self.assertFalse(fresh_row.is_open)
+        self.assertEqual(fresh_row.opening_time, dt_time(11, 0))
+        self.assertEqual(fresh_row.description, "Updated via API")
+
+        # Public cached endpoint now sees fresh invalidated state after PATCH save
+        public_resp = self.client.get("/api/cafe/")
+        self.assertEqual(public_resp.status_code, 200)
+        self.assertEqual(public_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(public_resp.json()["is_open"])
+
 
 
 

@@ -82,12 +82,15 @@ class CafeAPIView(APIView):
 class AdminCafeAPIView(APIView):
     permission_classes = (IsAdminUser,)
 
+    def _load_fresh(self):
+        return CafeSettings.objects.get_or_create(pk=1)[0]
+
     def get(self, request):
-        cafe = CafeSettings.load()
+        cafe = self._load_fresh()
         return Response(CafeSettingsSerializer(cafe, context={"request": request}).data)
 
     def _save_settings(self, request, *, partial):
-        cafe = CafeSettings.load()
+        cafe = self._load_fresh()
         serializer = CafeSettingsSerializer(
             cafe,
             data=request.data,
