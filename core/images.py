@@ -90,6 +90,7 @@ def _ensure_webp_thumbnail_with_status(
             try:
                 with os.fdopen(fd, "wb") as tmp_file:
                     img.save(tmp_file, "WEBP", quality=quality, method=6)
+                os.chmod(tmp_name, settings.FILE_UPLOAD_PERMISSIONS or 0o644)
                 os.replace(tmp_name, thumb_path)
             except Exception:
                 try:

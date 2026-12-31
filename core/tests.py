@@ -2756,6 +2756,37 @@ class ImageOptimizationTests(TestCase):
         self.assertIn("Generated: 0", out2.getvalue())
         self.assertIn("Skipped (fresh): 3", out2.getvalue())
 
+    def test_ensure_webp_thumbnail_sets_readable_file_permissions(self):
+        from unittest.mock import patch
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (800, 600), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Chmod Coffee",
+            price="150",
+            image=ContentFile(data, name="chmod_coffee.jpg"),
+        )
+
+        with override_settings(FILE_UPLOAD_PERMISSIONS=0o640):
+            with patch("core.images.os.chmod") as mock_chmod:
+                thumb_url = ensure_webp_thumbnail(
+                    item.image, max_size=(640, 480), quality=80, suffix="card"
+                )
+            self.assertIn("/thumbs/", thumb_url)
+            mock_chmod.assert_called_once()
+            self.assertEqual(mock_chmod.call_args.args[1], 0o640)
+
+        # Default fallback when FILE_UPLOAD_PERMISSIONS is None
+        with override_settings(FILE_UPLOAD_PERMISSIONS=None):
+            with patch("core.images.os.chmod") as mock_chmod:
+                ensure_webp_thumbnail(
+                    item.image, max_size=(96, 96), quality=78, suffix="96"
+                )
+            mock_chmod.assert_called_once()
+            self.assertEqual(mock_chmod.call_args.args[1], 0o644)
+
 
 
 
