@@ -2788,5 +2788,97 @@ class ImageOptimizationTests(TestCase):
             self.assertEqual(mock_chmod.call_args.args[1], 0o644)
 
 
+class FrontendOptimizationTests(TestCase):
+    BOOTSTRAP_SRI = (
+        "sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
+    )
+
+    def setUp(self):
+        CafeSettings.load()
+        self.staff_user = User.objects.create_user(
+            username="frontendstaff", password="StrongPass!2026", is_staff=True
+        )
+
+    def test_customer_pages_preconnect_defer_and_safe_speculation_rules(self):
+        import json
+        import re
+
+        for url in ("/", "/menu/"):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode("utf-8")
+
+                self.assertIn(
+                    '<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>',
+                    html,
+                )
+
+                script_match = re.search(
+                    r'<script[^>]*src="https://cdn\.jsdelivr\.net/npm/bootstrap@5\.3\.3/dist/js/bootstrap\.bundle\.min\.js"[^>]*>',
+                    html,
+                )
+                self.assertIsNotNone(script_match, "Expected Bootstrap bundle script tag.")
+                script_tag = script_match.group(0)
+                self.assertRegex(script_tag, r"\bdefer\b")
+                self.assertIn(f'integrity="{self.BOOTSTRAP_SRI}"', script_tag)
+                self.assertIn('crossorigin="anonymous"', script_tag)
+
+                spec_match = re.search(
+                    r'<script\s+type="speculationrules"[^>]*>(.*?)</script>',
+                    html,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(spec_match, "Expected speculationrules script tag.")
+                rules = json.loads(spec_match.group(1))
+                self.assertIn("prefetch", rules)
+                self.assertNotIn("prerender", rules)
+                self.assertEqual(len(rules["prefetch"]), 1)
+
+                rule = rules["prefetch"][0]
+                self.assertEqual(rule["source"], "document")
+                self.assertEqual(rule["eagerness"], "moderate")
+
+                conditions = rule["where"]["and"]
+                self.assertIn({"href_matches": "/*"}, conditions)
+                for excluded in (
+                    "/dashboard/*",
+                    "/api/*",
+                    "/admin/*",
+                    "/booking-status/cancel/*",
+                    "/*?submitted=*",
+                ):
+                    self.assertIn(
+                        {"not": {"href_matches": excluded}},
+                        conditions,
+                    )
+
+    def test_dashboard_pages_preconnect_defer_and_no_speculation_rules(self):
+        import re
+
+        self.client.force_login(self.staff_user)
+        response = self.client.get("/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode("utf-8")
+
+        self.assertIn(
+            '<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>',
+            html,
+        )
+
+        script_match = re.search(
+            r'<script[^>]*src="https://cdn\.jsdelivr\.net/npm/bootstrap@5\.3\.3/dist/js/bootstrap\.bundle\.min\.js"[^>]*>',
+            html,
+        )
+        self.assertIsNotNone(script_match, "Expected Bootstrap bundle script tag.")
+        script_tag = script_match.group(0)
+        self.assertRegex(script_tag, r"\bdefer\b")
+        self.assertIn(f'integrity="{self.BOOTSTRAP_SRI}"', script_tag)
+        self.assertIn('crossorigin="anonymous"', script_tag)
+
+        self.assertNotIn('type="speculationrules"', html)
+
+
+
 
 
