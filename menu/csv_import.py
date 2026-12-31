@@ -5,6 +5,8 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
 
+from core.cache import invalidate_menu_cache
+
 from .models import Category, MenuItem
 
 MAX_CSV_SIZE = 1 * 1024 * 1024  # 1 MB
@@ -310,6 +312,9 @@ def execute_menu_import(raw_rows: list[dict]) -> dict:
                         "detail": "Imported successfully.",
                     }
                 )
+
+        if created > 0:
+            transaction.on_commit(invalidate_menu_cache)
 
     return {
         "total": len(preview_rows),

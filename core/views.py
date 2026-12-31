@@ -7,9 +7,9 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.views import LoginView, redirect_to_login
-from django.core.paginator import Paginator
+from django.core.paginator import Page, Paginator
 from django.db import transaction
-from django.db.models import ProtectedError, Q
+from django.db.models import Count, ProtectedError, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -20,6 +20,14 @@ from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .cache import (
+    get_active_announcements,
+    get_active_categories,
+    get_active_offers,
+    get_cafe_settings,
+    get_featured_menu_items,
+    get_menu_page_cached,
+)
 from .models import CafeSettings, ContactInquiry
 from .serializers import CafeSettingsSerializer
 from .throttling import rate_limit_post
@@ -74,12 +82,15 @@ class CafeAPIView(APIView):
 class AdminCafeAPIView(APIView):
     permission_classes = (IsAdminUser,)
 
+    def _load_fresh(self):
+        return CafeSettings.objects.get_or_create(pk=1)[0]
+
     def get(self, request):
-        cafe = CafeSettings.load()
+        cafe = self._load_fresh()
         return Response(CafeSettingsSerializer(cafe, context={"request": request}).data)
 
     def _save_settings(self, request, *, partial):
-        cafe = CafeSettings.load()
+        cafe = self._load_fresh()
         serializer = CafeSettingsSerializer(
             cafe,
             data=request.data,
@@ -111,17 +122,15 @@ def staff_only(view_func):
 
 
 def cafe_context():
-    return {"cafe": CafeSettings.load()}
+    return {"cafe": get_cafe_settings()}
 
 
 def home(request):
     context = cafe_context()
     context.update({
-        "featured_items": MenuItem.objects.select_related("category").filter(
-            is_available=True, is_featured=True, category__is_active=True
-        )[:8],
-        "offers": Offer.currently_active_qs()[:6],
-        "announcements": Announcement.currently_active_qs()[:5],
+        "featured_items": get_featured_menu_items(limit=8),
+        "offers": get_active_offers(limit=6),
+        "announcements": get_active_announcements(limit=5),
     })
     return render(request, "customer/home.html", context)
 
@@ -147,23 +156,33 @@ def menu(request):
     context = cafe_context()
     raw_category = request.GET.get("category")
     search_query = request.GET.get("q", "").strip()
-    categories = Category.objects.filter(is_active=True)
-    items = MenuItem.objects.select_related("category").filter(
-        is_available=True,
-        category__is_active=True,
-    )
+    categories = get_active_categories()
     active_category_id = None
     if raw_category:
         category_id = _parse_positive_int(raw_category)
         if category_id is not None:
-            items = items.filter(category_id=category_id)
             active_category_id = category_id
     if search_query:
+        items = MenuItem.objects.select_related("category").filter(
+            is_available=True,
+            category__is_active=True,
+        )
+        if active_category_id is not None:
+            items = items.filter(category_id=active_category_id)
         items = items.filter(
             Q(name__icontains=search_query) | Q(description__icontains=search_query)
         )
-    paginator = Paginator(items, 12)
-    page_obj = paginator.get_page(request.GET.get("page"))
+        paginator = Paginator(items, 12)
+        page_obj = paginator.get_page(request.GET.get("page"))
+    else:
+        page_data = get_menu_page_cached(
+            active_category_id,
+            request.GET.get("page"),
+            per_page=12,
+        )
+        paginator = Paginator([], page_data["per_page"])
+        paginator.__dict__["count"] = page_data["total_count"]
+        page_obj = Page(page_data["items"], page_data["page"], paginator)
     context.update({
         "categories": categories,
         "items": page_obj,
@@ -176,13 +195,13 @@ def menu(request):
 
 def offers(request):
     context = cafe_context()
-    context["offers"] = Offer.currently_active_qs()
+    context["offers"] = get_active_offers()
     return render(request, "customer/offers.html", context)
 
 
 def announcements(request):
     context = cafe_context()
-    context["announcements"] = Announcement.currently_active_qs()
+    context["announcements"] = get_active_announcements()
     return render(request, "customer/announcements.html", context)
 
 
@@ -331,11 +350,16 @@ class ThrottledLoginView(LoginView):
 @staff_only
 def dashboard(request):
     today = timezone.localdate()
+    reservation_counts = Reservation.objects.aggregate(
+        total=Count("id"),
+        pending=Count("id", filter=Q(status=Reservation.Status.PENDING)),
+        confirmed=Count("id", filter=Q(status=Reservation.Status.CONFIRMED)),
+    )
     context = cafe_context()
     context.update({
-        "total_reservations": Reservation.objects.count(),
-        "pending_reservations": Reservation.objects.filter(status=Reservation.Status.PENDING).count(),
-        "confirmed_reservations": Reservation.objects.filter(status=Reservation.Status.CONFIRMED).count(),
+        "total_reservations": reservation_counts["total"],
+        "pending_reservations": reservation_counts["pending"],
+        "confirmed_reservations": reservation_counts["confirmed"],
         "total_menu_items": MenuItem.objects.count(),
         "active_offers": Offer.currently_active_qs().count(),
         "open_inquiries": ContactInquiry.objects.filter(is_resolved=False).count(),
@@ -394,28 +418,39 @@ def dashboard_menu(request, object_id=None):
                 return redirect("dashboard_menu")
         else:
             form = MenuItemForm()
-        categories = Category.objects.all()
+        categories = list(Category.objects.all())
+        form.fields["category"].widget.choices = [("", "---------")] + [
+            (c.pk, str(c)) for c in categories
+        ]
         items = MenuItem.objects.select_related("category").all()
         raw_q = request.GET.get("q", "").strip()
         raw_category = request.GET.get("category", "").strip()
         selected_category = None
+        active_filters = {}
         if raw_q:
             items = items.filter(Q(name__icontains=raw_q) | Q(description__icontains=raw_q))
+            active_filters["q"] = raw_q
         if raw_category:
             category_id = _parse_positive_int(raw_category)
             if category_id is not None:
                 items = items.filter(category_id=category_id)
                 selected_category = category_id
+                active_filters["category"] = str(category_id)
+        paginator = Paginator(items, 20)
+        page_obj = paginator.get_page(request.GET.get("page"))
+        filter_query = urlencode(active_filters)
         return render(
             request,
             "dashboard/menu.html",
             {
                 **cafe_context(),
                 "form": form,
-                "items": items,
+                "items": page_obj,
+                "page_obj": page_obj,
                 "categories": categories,
                 "selected_category": selected_category,
                 "search_query": raw_q,
+                "filter_query": filter_query,
             },
         )
     return _dashboard_crud(request, MenuItem, MenuItemForm, "dashboard/form.html", "dashboard_menu", "Menu item", object_id)
@@ -724,25 +759,40 @@ def dashboard_inquiries(request):
             messages.error(request, "Invalid action.")
         return redirect(redirect_url)
 
+    counts = ContactInquiry.objects.aggregate(
+        total=Count("id"),
+        open=Count("id", filter=Q(is_resolved=False)),
+        resolved=Count("id", filter=Q(is_resolved=True)),
+    )
+    status_key = active_filters.get("status", "")
+    if status_key == "open":
+        matching_count = counts["open"]
+    elif status_key == "resolved":
+        matching_count = counts["resolved"]
+    else:
+        matching_count = counts["total"]
+
     paginator = Paginator(inquiries, 20)
+    paginator.__dict__["count"] = matching_count
     page_obj = paginator.get_page(request.GET.get("page"))
 
     return render(request, "dashboard/inquiries.html", {
         **cafe_context(),
         "inquiries": page_obj,
         "page_obj": page_obj,
-        "status_filter": active_filters.get("status", ""),
+        "status_filter": status_key,
         "filter_query": filter_query,
         "redirect_query": redirect_query,
-        "open_count": ContactInquiry.objects.filter(is_resolved=False).count(),
-        "resolved_count": ContactInquiry.objects.filter(is_resolved=True).count(),
-        "total_count": ContactInquiry.objects.count(),
+        "open_count": counts["open"],
+        "resolved_count": counts["resolved"],
+        "total_count": counts["total"],
     })
 
 
 @staff_only
 def dashboard_settings(request):
-    cafe = CafeSettings.load()
+    # Always load directly from DB so edits see fresh state (post_save invalidates cache).
+    cafe = CafeSettings.objects.get_or_create(pk=1)[0]
     if request.method == "POST":
         form = CafeSettingsForm(request.POST, request.FILES, instance=cafe)
         if form.is_valid():
@@ -751,4 +801,4 @@ def dashboard_settings(request):
             return redirect("dashboard_settings")
     else:
         form = CafeSettingsForm(instance=cafe)
-    return render(request, "dashboard/settings.html", {**cafe_context(), "form": form})
+    return render(request, "dashboard/settings.html", {"cafe": cafe, "form": form})

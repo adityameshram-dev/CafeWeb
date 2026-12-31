@@ -4,6 +4,8 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 
+from core.cache import get_active_announcements
+
 from .models import Announcement
 from .serializers import AnnouncementSerializer
 
@@ -18,9 +20,9 @@ class PublicAnnouncementViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=["get"])
     def active(self, request):
-        queryset = Announcement.currently_active_qs()
+        queryset = get_active_announcements()
         page = self.paginate_queryset(queryset)
-        serializer = self.get_serializer(page or queryset, many=True)
+        serializer = self.get_serializer(page if page is not None else queryset, many=True)
         return self.get_paginated_response(serializer.data) if page is not None else Response(serializer.data)
 
 

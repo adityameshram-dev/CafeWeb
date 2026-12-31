@@ -107,19 +107,18 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
-
-if DATABASE_URL:
-    DATABASES = {
-        "default": dj_database_url.parse(
-            DATABASE_URL,
+def build_database_config(database_url: str) -> dict:
+    url = (database_url or "").strip()
+    if url:
+        config = dj_database_url.parse(
+            url,
             conn_max_age=600,
-            conn_health_checks=True,
+            conn_health_checks=_env_bool("DJANGO_DB_CONN_HEALTH_CHECKS", True),
             ssl_require=True,
         )
-    }
-else:
-    DATABASES = {
+        config["DISABLE_SERVER_SIDE_CURSORS"] = True
+        return {"default": config}
+    return {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": BASE_DIR / "db.sqlite3",
@@ -128,6 +127,11 @@ else:
             },
         }
     }
+
+
+DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+
+DATABASES = build_database_config(DATABASE_URL)
 
 
 

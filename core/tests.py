@@ -1,7 +1,7 @@
 from io import StringIO
 
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.contrib.auth.models import User
 from django.utils import timezone
 from datetime import timedelta
@@ -1393,8 +1393,11 @@ class Milestone6SecurityTests(TestCase):
         self.assertIn("map_embed_url", serializer.errors)
 
     def test_contact_page_renders_safe_iframe_and_hides_unsafe_db_url(self):
+        from core.cache import invalidate_cafe_settings
+
         safe_url = "https://www.google.com/maps/embed?pb=abc"
         CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        invalidate_cafe_settings()
         resp = self.client.get("/contact/")
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "<iframe")
@@ -1407,6 +1410,7 @@ class Milestone6SecurityTests(TestCase):
         self.assertContains(resp, 'rel="noopener noreferrer"')
 
         CafeSettings.objects.filter(pk=1).update(map_embed_url="https://evil.com/maps/embed")
+        invalidate_cafe_settings()
         resp_bad = self.client.get("/contact/")
         self.assertEqual(resp_bad.status_code, 200)
         self.assertNotContains(resp_bad, "<iframe")
@@ -1447,6 +1451,9 @@ class Milestone6SecurityTests(TestCase):
 
 class Milestone7UITests(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
         self.cafe = CafeSettings.load()
         self.staff = User.objects.create_user(
             username="m7staff",
@@ -1652,8 +1659,11 @@ class Milestone7UITests(TestCase):
         self.assertIn("site.css", html)
 
     def test_contact_map_iframe_security_attributes(self):
+        from core.cache import invalidate_cafe_settings
+
         safe_url = "https://www.google.com/maps/embed?pb=m7test"
         CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        invalidate_cafe_settings()
         resp = self.client.get("/contact/")
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, f'src="{safe_url}"')
@@ -1735,7 +1745,7 @@ class Milestone7UITests(TestCase):
                 try:
                     resp_logo = self.client.get("/")
                     self.assertEqual(resp_logo.status_code, 200)
-                    self.assertContains(resp_logo, cafe.logo.url)
+                    self.assertContains(resp_logo, cafe.logo_thumb_url)
                 finally:
                     if cafe.logo:
                         cafe.logo.delete(save=True)
@@ -1911,4 +1921,964 @@ class FinalReviewRegressionTests(TestCase):
         model_admin = admin.site._registry[CafeSettings]
         all_fields = [f for _, opts in model_admin.fieldsets for f in opts["fields"]]
         self.assertIn("cancellation_cutoff_hours", all_fields)
+
+
+class DatabaseSettingsTests(SimpleTestCase):
+    def test_postgres_disables_server_side_cursors(self):
+        import os
+        from unittest import mock
+        from config.settings import build_database_config
+
+        env = {"DJANGO_SECRET_KEY": "test-key", "DATABASE_URL": "postgresql://u:p@localhost:5432/db"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            parsed = build_database_config(env["DATABASE_URL"])
+        self.assertTrue(parsed["default"]["DISABLE_SERVER_SIDE_CURSORS"])
+        self.assertTrue(parsed["default"]["CONN_HEALTH_CHECKS"])
+
+    def test_conn_health_checks_can_be_disabled_via_env(self):
+        import os
+        from unittest import mock
+        from config.settings import build_database_config
+
+        with mock.patch.dict(os.environ, {"DJANGO_DB_CONN_HEALTH_CHECKS": "False"}, clear=False):
+            parsed = build_database_config("postgresql://u:p@localhost:5432/db")
+        self.assertFalse(parsed["default"]["CONN_HEALTH_CHECKS"])
+
+
+class DashboardQueryCountTests(TestCase):
+    def setUp(self):
+        from .models import ContactInquiry
+
+        self.cafe = CafeSettings.load()
+        self.staff_user = User.objects.create_user(
+            username="dashqstaff", password="StrongPass!2026", is_staff=True
+        )
+        self.client.force_login(self.staff_user)
+        self.table = CafeTable.objects.create(table_number="Q1", capacity=4)
+        today = timezone.localdate()
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Pending Guest",
+            email="p@example.com",
+            phone="9876543210",
+            booking_date=today,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.PENDING,
+        )
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Confirmed Guest",
+            email="c@example.com",
+            phone="9876543211",
+            booking_date=today + timedelta(days=1),
+            booking_time="14:00",
+            end_time="15:30",
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+        self.cat_coffee = Category.objects.create(name="Coffee")
+        self.cat_tea = Category.objects.create(name="Tea")
+        MenuItem.objects.create(category=self.cat_coffee, name="Latte", price="150")
+        Offer.objects.create(
+            name="Happy Hour",
+            description="Test offer",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value="10.00",
+            start_date=today,
+            expiry_date=today + timedelta(days=5),
+            is_active=True,
+        )
+        for i in range(22):
+            ContactInquiry.objects.create(
+                name=f"Sender {i}",
+                email=f"sender{i}@example.com",
+                subject=f"Subject {i}",
+                message="Hello",
+                is_resolved=(i % 2 == 0),
+            )
+
+    def test_dashboard_query_count_and_context(self):
+        # 2 auth (session + user) + 0 CafeSettings (cached) + 1 Reservation aggregate
+        # + 1 MenuItem count + 1 Offer count + 1 ContactInquiry count + 1 today_reservations = 7
+        with self.assertNumQueries(7):
+            resp = self.client.get("/dashboard/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_reservations"], 2)
+        self.assertEqual(resp.context["pending_reservations"], 1)
+        self.assertEqual(resp.context["confirmed_reservations"], 1)
+        self.assertEqual(resp.context["total_menu_items"], 1)
+        self.assertEqual(resp.context["active_offers"], 1)
+        self.assertEqual(resp.context["open_inquiries"], 11)
+        self.assertEqual(len(resp.context["today_reservations"]), 1)
+
+    def test_dashboard_inquiries_query_count_and_pagination_edge_cases(self):
+        # 2 auth + 0 CafeSettings (cached) + 1 conditional aggregate + 1 page query = 4
+        with self.assertNumQueries(4):
+            resp = self.client.get("/dashboard/inquiries/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.context["total_count"], 22)
+        self.assertEqual(resp.context["open_count"], 11)
+        self.assertEqual(resp.context["resolved_count"], 11)
+        self.assertEqual(resp.context["page_obj"].number, 1)
+        self.assertEqual(resp.context["page_obj"].paginator.count, 22)
+        self.assertEqual(len(resp.context["page_obj"].object_list), 20)
+
+        with self.assertNumQueries(4):
+            open_resp = self.client.get("/dashboard/inquiries/?status=open")
+        self.assertEqual(open_resp.status_code, 200)
+        self.assertEqual(open_resp.context["page_obj"].paginator.count, 11)
+        self.assertEqual(len(open_resp.context["page_obj"].object_list), 11)
+
+        with self.assertNumQueries(4):
+            resolved_resp = self.client.get("/dashboard/inquiries/?status=resolved")
+        self.assertEqual(resolved_resp.status_code, 200)
+        self.assertEqual(resolved_resp.context["page_obj"].paginator.count, 11)
+
+        # Out-of-range page clamps to last page; invalid page returns page 1
+        out_of_range = self.client.get("/dashboard/inquiries/?page=999")
+        self.assertEqual(out_of_range.status_code, 200)
+        self.assertEqual(out_of_range.context["page_obj"].number, 2)
+        self.assertEqual(len(out_of_range.context["page_obj"].object_list), 2)
+
+        invalid_page = self.client.get("/dashboard/inquiries/?page=abc")
+        self.assertEqual(invalid_page.status_code, 200)
+        self.assertEqual(invalid_page.context["page_obj"].number, 1)
+        self.assertEqual(len(invalid_page.context["page_obj"].object_list), 20)
+
+    def test_dashboard_menu_evaluates_categories_once_and_paginates(self):
+        for i in range(24):
+            MenuItem.objects.create(
+                category=self.cat_coffee,
+                name=f"Brew Item {i:02d}",
+                description="Rich coffee brew",
+                price="140",
+                is_available=True,
+            )
+
+        # 2 auth + 0 CafeSettings (cached) + 1 Category list + 1 MenuItem count + 1 MenuItem page = 5
+        with self.assertNumQueries(5):
+            resp = self.client.get("/dashboard/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.context["page_obj"].object_list), 20)
+        self.assertEqual(resp.context["page_obj"].paginator.count, 25)
+        self.assertEqual(len(resp.context["items"]), 20)
+
+        # Preserves q and category filters in page 2 link
+        filtered = self.client.get(
+            f"/dashboard/menu/?q=Brew&category={self.cat_coffee.pk}"
+        )
+        self.assertEqual(filtered.status_code, 200)
+        self.assertEqual(filtered.context["page_obj"].paginator.count, 24)
+        self.assertContains(
+            filtered,
+            f"?page=2&amp;q=Brew&amp;category={self.cat_coffee.pk}",
+        )
+
+        # Page 2 returns remaining 4 items
+        page2 = self.client.get(
+            f"/dashboard/menu/?page=2&q=Brew&category={self.cat_coffee.pk}"
+        )
+        self.assertEqual(page2.status_code, 200)
+        self.assertEqual(len(page2.context["page_obj"].object_list), 4)
+
+    def test_dashboard_menu_post_valid_and_invalid_category(self):
+        valid_resp = self.client.post(
+            "/dashboard/menu/",
+            {
+                "category": self.cat_tea.pk,
+                "name": "Jasmine Tea",
+                "description": "Fragrant green tea",
+                "price": "110.00",
+                "is_available": True,
+                "is_featured": False,
+            },
+        )
+        self.assertEqual(valid_resp.status_code, 302)
+        self.assertTrue(
+            MenuItem.objects.filter(name="Jasmine Tea", category=self.cat_tea).exists()
+        )
+
+        invalid_resp = self.client.post(
+            "/dashboard/menu/",
+            {
+                "category": 999999,
+                "name": "Bad Category Item",
+                "description": "Should fail",
+                "price": "110.00",
+                "is_available": True,
+            },
+        )
+        self.assertEqual(invalid_resp.status_code, 200)
+        self.assertTrue(invalid_resp.context["form"].errors.get("category"))
+        self.assertFalse(MenuItem.objects.filter(name="Bad Category Item").exists())
+
+    def test_dashboard_menu_thumbnail_attributes(self):
+        MenuItem.objects.filter(name="Latte").update(image="menu/latte.jpg")
+        resp = self.client.get("/dashboard/menu/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'loading="lazy"')
+        self.assertContains(resp, 'width="48"')
+        self.assertContains(resp, 'height="48"')
+        self.assertContains(resp, 'decoding="async"')
+
+
+class CacheLayerTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.today = timezone.localdate()
+        self.tomorrow = self.today + timedelta(days=1)
+        now = timezone.now()
+        self.cafe = CafeSettings.load()
+        self.cafe.name = "Warm Roast"
+        self.cafe.opening_time = "09:00"
+        self.cafe.closing_time = "22:00"
+        self.cafe.is_open = True
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+
+        self.coffee = Category.objects.create(name="Coffee", is_active=True)
+        self.tea = Category.objects.create(name="Tea", is_active=True)
+        self.latte = MenuItem.objects.create(
+            category=self.coffee,
+            name="House Latte",
+            description="Velvety espresso",
+            price="160.00",
+            is_available=True,
+            is_featured=True,
+        )
+        self.chai = MenuItem.objects.create(
+            category=self.tea,
+            name="Masala Chai",
+            description="Spiced tea",
+            price="120.00",
+            is_available=True,
+            is_featured=False,
+        )
+        self.offer = Offer.objects.create(
+            name="Morning Special",
+            description="10% off mornings",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value="10.00",
+            start_date=self.today,
+            expiry_date=self.today + timedelta(days=5),
+            is_active=True,
+        )
+        self.announcement = Announcement.objects.create(
+            title="Live Jazz Friday",
+            message="Starts at 7 PM",
+            publish_at=now - timedelta(hours=1),
+            expiry_at=now + timedelta(days=3),
+            is_active=True,
+        )
+        self.table = CafeTable.objects.create(table_number="C1", capacity=4, is_active=True)
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_cache_module_keys_and_helpers(self):
+        from core.cache import (
+            CACHE_KEYS,
+            get_active_announcements,
+            get_active_categories,
+            get_active_offers,
+            get_cafe_settings,
+            get_featured_menu_items,
+            get_menu_page_cached,
+        )
+
+        self.assertIn("cafe_settings", CACHE_KEYS)
+        self.assertIn("active_categories", CACHE_KEYS)
+        self.assertIn("featured_menu_items", CACHE_KEYS)
+        self.assertIn("home_offers", CACHE_KEYS)
+        self.assertIn("home_announcements", CACHE_KEYS)
+        self.assertIn("menu_items_version", CACHE_KEYS)
+
+        self.assertEqual(get_cafe_settings().name, "Warm Roast")
+        self.assertEqual(len(get_active_categories()), 2)
+        self.assertEqual(len(get_featured_menu_items()), 1)
+        self.assertEqual(len(get_active_offers(limit=6)), 1)
+        self.assertEqual(len(get_active_announcements(limit=5)), 1)
+        page_data = get_menu_page_cached(None, 1, per_page=12)
+        self.assertEqual(len(page_data["items"]), 2)
+        self.assertEqual(page_data["total_count"], 2)
+
+    def test_second_home_get_uses_zero_db_queries(self):
+        first = self.client.get("/")
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "Warm Roast")
+        self.assertContains(first, "House Latte")
+        self.assertContains(first, "Morning Special")
+        self.assertContains(first, "Live Jazz Friday")
+
+        with self.assertNumQueries(0):
+            second = self.client.get("/")
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "Warm Roast")
+
+    def test_second_menu_get_uses_zero_db_queries(self):
+        first = self.client.get("/menu/")
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "House Latte")
+        self.assertContains(first, "Masala Chai")
+
+        with self.assertNumQueries(0):
+            second = self.client.get("/menu/")
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "House Latte")
+
+        # Category-filtered menu also hits 0 queries on second request
+        cat_url = f"/menu/?category={self.coffee.pk}"
+        self.assertEqual(self.client.get(cat_url).status_code, 200)
+        with self.assertNumQueries(0):
+            cat_second = self.client.get(cat_url)
+        self.assertEqual(cat_second.status_code, 200)
+        self.assertContains(cat_second, "House Latte")
+        self.assertNotContains(cat_second, "Masala Chai")
+
+    def test_secondary_pages_use_zero_queries_for_cached_cafe_settings(self):
+        # Warm CafeSettings cache once
+        self.assertEqual(self.client.get("/").status_code, 200)
+        for url in ("/about/", "/reservation/", "/booking-status/", "/contact/"):
+            with self.subTest(url=url):
+                with self.assertNumQueries(0):
+                    resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+
+    def test_cafe_settings_save_invalidates_cache_and_availability(self):
+        # Warm cache
+        home1 = self.client.get("/")
+        self.assertContains(home1, "Warm Roast")
+        avail_url = f"/api/reservations/availability/?date={self.tomorrow.isoformat()}&time=10:00&guests=2"
+        self.assertEqual(self.client.get(avail_url).status_code, 200)
+
+        # Update opening_time & name -> invalidates immediately
+        self.cafe.name = "Midnight Brew"
+        self.cafe.opening_time = "12:00"
+        self.cafe.save()
+
+        home2 = self.client.get("/")
+        self.assertContains(home2, "Midnight Brew")
+        avail2 = self.client.get(avail_url)
+        self.assertEqual(avail2.status_code, 400)
+        self.assertEqual(avail2.json()["code"], "outside_hours")
+
+        # Close cafe -> immediately blocks availability
+        self.cafe.is_open = False
+        self.cafe.save()
+        avail3 = self.client.get(avail_url)
+        self.assertEqual(avail3.status_code, 400)
+        self.assertEqual(avail3.json()["code"], "closed")
+
+    def test_category_menuitem_offer_announcement_signals_invalidate_cache(self):
+        # Warm home and menu caches
+        self.client.get("/")
+        self.client.get("/menu/")
+
+        # MenuItem save invalidates featured + menu page
+        self.latte.name = "Signature Vanilla Latte"
+        self.latte.save()
+        self.assertContains(self.client.get("/"), "Signature Vanilla Latte")
+        self.assertContains(self.client.get("/menu/"), "Signature Vanilla Latte")
+
+        # MenuItem delete invalidates
+        self.latte.delete()
+        self.assertNotContains(self.client.get("/"), "Signature Vanilla Latte")
+        self.assertNotContains(self.client.get("/menu/"), "Signature Vanilla Latte")
+
+        # Category save (deactivate) invalidates categories + menu page
+        self.tea.is_active = False
+        self.tea.save()
+        menu_after_cat = self.client.get("/menu/")
+        self.assertNotContains(menu_after_cat, "Masala Chai")
+        self.assertNotContains(menu_after_cat, f"?category={self.tea.pk}")
+
+        # Category delete invalidates
+        extra_cat = Category.objects.create(name="Pastries", is_active=True)
+        self.assertContains(self.client.get("/menu/"), "Pastries")
+        extra_cat.delete()
+        self.assertNotContains(self.client.get("/menu/"), "Pastries")
+
+        # Offer save & delete invalidates home offers
+        self.offer.name = "Weekend Deal"
+        self.offer.save()
+        self.assertContains(self.client.get("/"), "Weekend Deal")
+        self.offer.delete()
+        self.assertNotContains(self.client.get("/"), "Weekend Deal")
+
+        # Announcement save & delete invalidates home announcements
+        self.announcement.title = "Acoustic Sunday"
+        self.announcement.save()
+        self.assertContains(self.client.get("/"), "Acoustic Sunday")
+        self.announcement.delete()
+        self.assertNotContains(self.client.get("/"), "Acoustic Sunday")
+
+    def test_availability_never_cached_reflects_new_reservation_immediately(self):
+        avail_url = f"/api/reservations/availability/?date={self.tomorrow.isoformat()}&time=12:00&guests=2"
+        first = self.client.get(avail_url)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(first.json()["tables"]), 1)
+
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Blocker",
+            email="blocker@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+
+        # Must execute DB availability query and immediately reflect booked table
+        with self.assertNumQueries(1):
+            second = self.client.get(avail_url)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["tables"], [])
+
+    def test_execute_menu_import_invalidates_menu_cache_after_commit(self):
+        from menu.csv_import import execute_menu_import
+
+        # Warm menu cache
+        initial_menu = self.client.get("/menu/")
+        self.assertNotContains(initial_menu, "CSV Flat White")
+
+        raw_rows = [
+            {
+                "row_number": 2,
+                "name": "CSV Flat White",
+                "description": "Imported microfoam",
+                "category": "Coffee",
+                "price": "190.00",
+                "is_available": "true",
+                "is_featured": "true",
+            }
+        ]
+        with self.captureOnCommitCallbacks(execute=True):
+            result = execute_menu_import(raw_rows)
+        self.assertEqual(result["created"], 1)
+
+        self.assertContains(self.client.get("/menu/"), "CSV Flat White")
+        self.assertContains(self.client.get("/"), "CSV Flat White")
+
+    def test_menu_search_bypasses_page_cache(self):
+        # Warm unfiltered menu cache
+        self.assertContains(self.client.get("/menu/"), "House Latte")
+
+        # Update via QuerySet.update() (bypasses post_save) to prove search hits DB directly
+        MenuItem.objects.filter(pk=self.latte.pk).update(name="Fresh Roasted Latte")
+        search_resp = self.client.get("/menu/?q=Fresh")
+        self.assertEqual(search_resp.status_code, 200)
+        self.assertContains(search_resp, "Fresh Roasted Latte")
+        self.assertNotContains(search_resp, "Masala Chai")
+
+    def test_offers_page_not_truncated_by_home_offer_limit(self):
+        for i in range(8):
+            Offer.objects.create(
+                name=f"Extra Offer {i}",
+                description="Promo",
+                discount_type=Offer.DiscountType.FIXED,
+                discount_value="20.00",
+                start_date=self.today,
+                expiry_date=self.today + timedelta(days=5),
+                is_active=True,
+            )
+        home_resp = self.client.get("/")
+        self.assertEqual(len(home_resp.context["offers"]), 6)
+
+        offers_resp = self.client.get("/offers/")
+        self.assertEqual(len(offers_resp.context["offers"]), 9)
+
+    def test_menu_page_normalization_and_nonexistent_category(self):
+        from django.core.cache import cache
+
+        out_of_range = self.client.get("/menu/?page=999")
+        self.assertEqual(out_of_range.status_code, 200)
+        self.assertEqual(out_of_range.context["page_obj"].number, 1)
+
+        invalid_page = self.client.get("/menu/?page=abc")
+        self.assertEqual(invalid_page.status_code, 200)
+        self.assertEqual(invalid_page.context["page_obj"].number, 1)
+
+        # Ensure arbitrary page=999 didn't create a separate cache key
+        keys = list(getattr(cache, "_cache", {}).keys())
+        self.assertFalse(any(":999:" in str(k) for k in keys))
+
+        missing_cat = self.client.get("/menu/?category=999999")
+        self.assertEqual(missing_cat.status_code, 200)
+        self.assertEqual(len(missing_cat.context["page_obj"].object_list), 0)
+
+    def test_get_cafe_settings_returns_typed_times_on_fresh_singleton(self):
+        from datetime import time as dt_time
+
+        from django.core.cache import cache
+
+        from core.cache import get_cafe_settings
+
+        CafeSettings.objects.all().delete()
+        cache.clear()
+        fresh = get_cafe_settings()
+        self.assertIsInstance(fresh.opening_time, dt_time)
+        self.assertIsInstance(fresh.closing_time, dt_time)
+        # Cached copy also keeps proper Python time types
+        cached = get_cafe_settings()
+        self.assertIsInstance(cached.opening_time, dt_time)
+        self.assertIsInstance(cached.closing_time, dt_time)
+
+    def test_admin_cafe_api_bypasses_cache_for_get_and_patch(self):
+        from datetime import time as dt_time
+
+        admin_user = User.objects.create_superuser(
+            username="cacheadmin",
+            email="cacheadmin@example.com",
+            password="StrongPass!2026",
+        )
+        self.client.force_login(admin_user)
+
+        # Prime cache with stale state (name="Warm Roast", is_open=True, opening_time=09:00)
+        cached_before = CafeSettings.load()
+        self.assertEqual(cached_before.name, "Warm Roast")
+        self.assertTrue(cached_before.is_open)
+
+        # Update DB directly bypassing post_save signal (simulates multi-worker stale cache)
+        CafeSettings.objects.filter(pk=1).update(
+            name="DB Fresh Name",
+            is_open=False,
+            opening_time=dt_time(11, 0),
+        )
+
+        get_resp = self.client.get("/api/admin/cafe/")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(get_resp.json()["is_open"])
+        self.assertEqual(get_resp.json()["opening_time"], "11:00:00")
+
+        # PATCH only description; fresh DB fields must not revert to stale cached values
+        patch_resp = self.client.patch(
+            "/api/admin/cafe/",
+            {"description": "Updated via API"},
+            content_type="application/json",
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.json()["description"], "Updated via API")
+        self.assertEqual(patch_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(patch_resp.json()["is_open"])
+        self.assertEqual(patch_resp.json()["opening_time"], "11:00:00")
+
+        fresh_row = CafeSettings.objects.get(pk=1)
+        self.assertEqual(fresh_row.name, "DB Fresh Name")
+        self.assertFalse(fresh_row.is_open)
+        self.assertEqual(fresh_row.opening_time, dt_time(11, 0))
+        self.assertEqual(fresh_row.description, "Updated via API")
+
+        # Public cached endpoint now sees fresh invalidated state after PATCH save
+        public_resp = self.client.get("/api/cafe/")
+        self.assertEqual(public_resp.status_code, 200)
+        self.assertEqual(public_resp.json()["name"], "DB Fresh Name")
+        self.assertFalse(public_resp.json()["is_open"])
+
+
+class ImageOptimizationTests(TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.media_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_dir.cleanup)
+        self.media_override = override_settings(MEDIA_ROOT=self.media_dir.name)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+
+        self.cafe = CafeSettings.load()
+        self.category = Category.objects.create(name="Drinks")
+
+    def _create_image_bytes(self, fmt, size, mode="RGB", color=(180, 90, 60)):
+        from io import BytesIO
+        import random
+        from PIL import Image
+
+        rng = random.Random(42)
+        img = Image.new(mode, size, color)
+        if mode == "RGB" and size[0] >= 200:
+            # Add deterministic texture so JPEG/WebP compression comparison is realistic
+            pixels = img.load()
+            for y in range(0, size[1], 8):
+                for x in range(0, size[0], 8):
+                    v = rng.randint(0, 255)
+                    for dy in range(min(8, size[1] - y)):
+                        for dx in range(min(8, size[0] - x)):
+                            pixels[x + dx, y + dy] = (v, (v * 2) % 255, (v * 3) % 255)
+        elif mode == "RGBA":
+            # Keep corners transparent to verify alpha preservation
+            pixels = img.load()
+            for y in range(size[1] // 4):
+                for x in range(size[0] // 4):
+                    pixels[x, y] = (0, 0, 0, 0)
+        buf = BytesIO()
+        save_kwargs = {"quality": 92} if fmt == "JPEG" else {}
+        img.save(buf, format=fmt, **save_kwargs)
+        return buf.getvalue()
+
+    def _url_to_path(self, url):
+        import os
+        from urllib.parse import unquote
+        from django.conf import settings
+
+        prefix = "/" + settings.MEDIA_URL.lstrip("/")
+        rel = unquote(url.removeprefix(prefix))
+        return os.path.join(self.media_dir.name, *rel.split("/"))
+
+    def test_ensure_webp_thumbnail_resizes_large_jpeg_and_shrinks_bytes(self):
+        import os
+        from django.core.files.base import ContentFile
+        from PIL import Image
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (1200, 1200), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Large Shake",
+            price="220",
+            image=ContentFile(data, name="large_shake.jpg"),
+        )
+
+        thumb_url = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertIn("/thumbs/", thumb_url)
+        self.assertTrue(thumb_url.endswith(".webp"))
+
+        thumb_path = self._url_to_path(thumb_url)
+        self.assertTrue(os.path.exists(thumb_path))
+        self.assertLess(os.path.getsize(thumb_path), os.path.getsize(item.image.path))
+        with Image.open(thumb_path) as thumb:
+            self.assertEqual(thumb.format, "WEBP")
+            self.assertLessEqual(thumb.width, 640)
+            self.assertLessEqual(thumb.height, 480)
+
+    def test_ensure_webp_thumbnail_preserves_alpha_for_rgba_png_and_webp(self):
+        from django.core.files.base import ContentFile
+        from PIL import Image
+        from core.images import ensure_webp_thumbnail
+
+        for ext, fmt in (("png", "PNG"), ("webp", "WEBP")):
+            with self.subTest(fmt=fmt):
+                data = self._create_image_bytes(
+                    fmt, (512, 512), mode="RGBA", color=(120, 60, 40, 255)
+                )
+                self.cafe.logo.save(f"logo_{ext}.{ext}", ContentFile(data), save=True)
+
+                thumb_url = ensure_webp_thumbnail(
+                    self.cafe.logo, max_size=(96, 96), quality=82, suffix="96"
+                )
+                thumb_path = self._url_to_path(thumb_url)
+                with Image.open(thumb_path) as thumb:
+                    self.assertEqual(thumb.format, "WEBP")
+                    self.assertLessEqual(thumb.width, 96)
+                    self.assertLessEqual(thumb.height, 96)
+                    self.assertIn("A", thumb.getbands())
+                    self.assertEqual(thumb.convert("RGBA").getpixel((0, 0))[3], 0)
+
+    def test_ensure_webp_thumbnail_handles_blank_missing_and_corrupt_files(self):
+        import os
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        blank_item = MenuItem.objects.create(
+            category=self.category, name="No Image", price="90"
+        )
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                blank_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            "",
+        )
+
+        # Missing file on disk
+        MenuItem.objects.filter(pk=blank_item.pk).update(image="menu/does-not-exist.jpg")
+        blank_item.refresh_from_db()
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                blank_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            blank_item.image.url,
+        )
+
+        # Corrupt / non-image bytes
+        corrupt_item = MenuItem.objects.create(
+            category=self.category,
+            name="Corrupt Image",
+            price="100",
+            image=ContentFile(b"not-a-valid-image", name="corrupt.jpg"),
+        )
+        self.assertTrue(os.path.exists(corrupt_item.image.path))
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                corrupt_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            corrupt_item.image.url,
+        )
+
+    def test_ensure_webp_thumbnail_unicode_filename_is_url_safe(self):
+        import os
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (800, 600), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Café Latte",
+            price="180",
+            image=ContentFile(data, name="Café_Latte.jpeg"),
+        )
+        thumb_url = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertIn("%C3%A9", thumb_url)
+        self.assertTrue(os.path.exists(self._url_to_path(thumb_url)))
+
+    def test_ensure_webp_thumbnail_skips_fresh_and_regenerates_when_stale(self):
+        import os
+        import time
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (900, 900), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Cold Brew",
+            price="190",
+            image=ContentFile(data, name="cold_brew.jpg"),
+        )
+        url1 = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        thumb_path = self._url_to_path(url1)
+        mtime1 = os.stat(thumb_path).st_mtime_ns
+
+        # Second call with fresh thumbnail should not rewrite the file
+        url2 = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertEqual(url1, url2)
+        self.assertEqual(os.stat(thumb_path).st_mtime_ns, mtime1)
+
+        # Bump source mtime into the future to force regeneration
+        future = time.time() + 10
+        os.utime(item.image.path, (future, future))
+        ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertGreater(os.stat(thumb_path).st_mtime_ns, mtime1)
+
+    def test_model_properties_and_templates_use_thumbnails_and_img_attrs(self):
+        from django.core.files.base import ContentFile
+
+        logo_data = self._create_image_bytes(
+            "PNG", (300, 300), mode="RGBA", color=(100, 60, 30, 255)
+        )
+        self.cafe.logo.save("cafelogo.png", ContentFile(logo_data), save=True)
+
+        img_data = self._create_image_bytes("JPEG", (900, 600), mode="RGB")
+        items = []
+        for i in range(5):
+            items.append(
+                MenuItem.objects.create(
+                    category=self.category,
+                    name=f"Dish {i}",
+                    price="150",
+                    is_available=True,
+                    is_featured=True,
+                    image=ContentFile(img_data, name=f"dish_{i}.jpg"),
+                )
+            )
+
+        logo_url = self.cafe.logo_thumb_url
+        card_url = items[0].card_image_url
+        mini_url = items[0].thumb_image_url
+        self.assertIn("/thumbs/", logo_url)
+        self.assertIn("/thumbs/", card_url)
+        self.assertIn("/thumbs/", mini_url)
+
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertContains(home, f'src="{logo_url}"')
+        self.assertContains(home, 'width="34" height="34" decoding="async"')
+        self.assertContains(home, f'src="{card_url}"')
+        self.assertContains(home, 'width="304" height="210" decoding="async"')
+        self.assertContains(home, 'loading="eager" fetchpriority="high"')
+        self.assertContains(home, 'loading="lazy"')
+
+        menu = self.client.get("/menu/")
+        self.assertEqual(menu.status_code, 200)
+        self.assertContains(menu, f'src="{logo_url}"')
+        self.assertContains(menu, f'src="{card_url}"')
+        self.assertContains(menu, 'width="414" height="210" decoding="async"')
+        self.assertContains(menu, 'loading="eager" fetchpriority="high"')
+        self.assertContains(menu, 'loading="lazy"')
+
+        staff = User.objects.create_user(
+            username="imgstaff", password="StrongPass!2026", is_staff=True
+        )
+        self.client.force_login(staff)
+        dash_menu = self.client.get("/dashboard/menu/")
+        self.assertEqual(dash_menu.status_code, 200)
+        self.assertContains(dash_menu, f'src="{logo_url}"')
+        self.assertContains(dash_menu, f'src="{mini_url}"')
+        self.assertContains(dash_menu, 'width="48" height="48" loading="lazy" decoding="async"')
+
+    def test_optimize_media_command_is_idempotent(self):
+        from django.core.files.base import ContentFile
+
+        logo_data = self._create_image_bytes(
+            "PNG", (256, 256), mode="RGBA", color=(80, 40, 20, 255)
+        )
+        self.cafe.logo.save("cmd_logo.png", ContentFile(logo_data), save=True)
+        img_data = self._create_image_bytes("JPEG", (1000, 800), mode="RGB")
+        MenuItem.objects.create(
+            category=self.category,
+            name="Cmd Coffee",
+            price="140",
+            image=ContentFile(img_data, name="cmd_coffee.jpg"),
+        )
+
+        out1 = StringIO()
+        call_command("optimize_media", stdout=out1)
+        self.assertIn("Generated: 3", out1.getvalue())
+
+        out2 = StringIO()
+        call_command("optimize_media", stdout=out2)
+        self.assertIn("Generated: 0", out2.getvalue())
+        self.assertIn("Skipped (fresh): 3", out2.getvalue())
+
+    def test_ensure_webp_thumbnail_sets_readable_file_permissions(self):
+        from unittest.mock import patch
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (800, 600), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Chmod Coffee",
+            price="150",
+            image=ContentFile(data, name="chmod_coffee.jpg"),
+        )
+
+        with override_settings(FILE_UPLOAD_PERMISSIONS=0o640):
+            with patch("core.images.os.chmod") as mock_chmod:
+                thumb_url = ensure_webp_thumbnail(
+                    item.image, max_size=(640, 480), quality=80, suffix="card"
+                )
+            self.assertIn("/thumbs/", thumb_url)
+            mock_chmod.assert_called_once()
+            self.assertEqual(mock_chmod.call_args.args[1], 0o640)
+
+        # Default fallback when FILE_UPLOAD_PERMISSIONS is None
+        with override_settings(FILE_UPLOAD_PERMISSIONS=None):
+            with patch("core.images.os.chmod") as mock_chmod:
+                ensure_webp_thumbnail(
+                    item.image, max_size=(96, 96), quality=78, suffix="96"
+                )
+            mock_chmod.assert_called_once()
+            self.assertEqual(mock_chmod.call_args.args[1], 0o644)
+
+
+class FrontendOptimizationTests(TestCase):
+    BOOTSTRAP_SRI = (
+        "sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
+    )
+
+    def setUp(self):
+        CafeSettings.load()
+        self.staff_user = User.objects.create_user(
+            username="frontendstaff", password="StrongPass!2026", is_staff=True
+        )
+
+    def test_customer_pages_preconnect_defer_and_safe_speculation_rules(self):
+        import json
+        import re
+
+        for url in ("/", "/menu/"):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode("utf-8")
+
+                self.assertIn(
+                    '<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>',
+                    html,
+                )
+
+                script_match = re.search(
+                    r'<script[^>]*src="https://cdn\.jsdelivr\.net/npm/bootstrap@5\.3\.3/dist/js/bootstrap\.bundle\.min\.js"[^>]*>',
+                    html,
+                )
+                self.assertIsNotNone(script_match, "Expected Bootstrap bundle script tag.")
+                script_tag = script_match.group(0)
+                self.assertRegex(script_tag, r"\bdefer\b")
+                self.assertIn(f'integrity="{self.BOOTSTRAP_SRI}"', script_tag)
+                self.assertIn('crossorigin="anonymous"', script_tag)
+
+                spec_match = re.search(
+                    r'<script\s+type="speculationrules"[^>]*>(.*?)</script>',
+                    html,
+                    re.DOTALL,
+                )
+                self.assertIsNotNone(spec_match, "Expected speculationrules script tag.")
+                rules = json.loads(spec_match.group(1))
+                self.assertIn("prefetch", rules)
+                self.assertNotIn("prerender", rules)
+                self.assertEqual(len(rules["prefetch"]), 1)
+
+                rule = rules["prefetch"][0]
+                self.assertEqual(rule["source"], "document")
+                self.assertEqual(rule["eagerness"], "moderate")
+
+                conditions = rule["where"]["and"]
+                self.assertIn({"href_matches": "/*"}, conditions)
+                for excluded in (
+                    "/dashboard/*",
+                    "/api/*",
+                    "/admin/*",
+                    "/booking-status/cancel/*",
+                    "/*?submitted=*",
+                ):
+                    self.assertIn(
+                        {"not": {"href_matches": excluded}},
+                        conditions,
+                    )
+
+    def test_dashboard_pages_preconnect_defer_and_no_speculation_rules(self):
+        import re
+
+        self.client.force_login(self.staff_user)
+        response = self.client.get("/dashboard/")
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode("utf-8")
+
+        self.assertIn(
+            '<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>',
+            html,
+        )
+
+        script_match = re.search(
+            r'<script[^>]*src="https://cdn\.jsdelivr\.net/npm/bootstrap@5\.3\.3/dist/js/bootstrap\.bundle\.min\.js"[^>]*>',
+            html,
+        )
+        self.assertIsNotNone(script_match, "Expected Bootstrap bundle script tag.")
+        script_tag = script_match.group(0)
+        self.assertRegex(script_tag, r"\bdefer\b")
+        self.assertIn(f'integrity="{self.BOOTSTRAP_SRI}"', script_tag)
+        self.assertIn('crossorigin="anonymous"', script_tag)
+
+        self.assertNotIn('type="speculationrules"', html)
+
+
+
+
 
