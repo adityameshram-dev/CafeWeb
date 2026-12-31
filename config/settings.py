@@ -323,6 +323,10 @@ LOGGING = {
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
+SUPABASE_STORAGE_BASE_URL = os.getenv(
+    "SUPABASE_STORAGE_BASE_URL", ""
+)
+
 # --------------------------------------------------
 # Email Configuration
 # --------------------------------------------------

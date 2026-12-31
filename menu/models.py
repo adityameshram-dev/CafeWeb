@@ -3,6 +3,7 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.core.validators import FileExtensionValidator
 from core.validators import validate_image_size
+from django.conf import settings
 
 
 class Category(models.Model):
@@ -53,35 +54,25 @@ class MenuItem(models.Model):
 
     @property
     def card_image_url(self) -> str:
-        from core.images import (
-            MENU_CARD_QUALITY,
-            MENU_CARD_SIZE,
-            MENU_CARD_SUFFIX,
-            ensure_webp_thumbnail,
-        )
-
-        return ensure_webp_thumbnail(
-            self.image,
-            max_size=MENU_CARD_SIZE,
-            quality=MENU_CARD_QUALITY,
-            suffix=MENU_CARD_SUFFIX,
-        )
+        return self.image_public_url
 
     @property
     def thumb_image_url(self) -> str:
-        from core.images import (
-            MENU_THUMB_QUALITY,
-            MENU_THUMB_SIZE,
-            MENU_THUMB_SUFFIX,
-            ensure_webp_thumbnail,
-        )
+        return self.image_public_url
 
-        return ensure_webp_thumbnail(
-            self.image,
-            max_size=MENU_THUMB_SIZE,
-            quality=MENU_THUMB_QUALITY,
-            suffix=MENU_THUMB_SUFFIX,
-        )
+    @property
+    def image_public_url(self) -> str:
+        if not self.image:
+            return ""
+
+        from urllib.parse import quote
+
+        base_url = getattr(settings, "SUPABASE_STORAGE_BASE_URL", "").rstrip("/")
+        if not base_url:
+            return self.image.url
+
+        image_path = quote(self.image.name.lstrip("/"), safe="/")
+        return f"{base_url}/{image_path}"
 
     def __str__(self):
         return self.name
