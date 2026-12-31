@@ -103,12 +103,20 @@ class Offer(models.Model):
     @classmethod
     def currently_active_qs(cls, at=None):
         at = at or timezone.now()
-        active_ids = [
-            offer.pk
-            for offer in cls.objects.filter(is_active=True)
-            if offer.is_available_at(at)
-        ]
-        return cls.objects.filter(pk__in=active_ids)
+        tz = timezone.get_current_timezone()
+        if timezone.is_naive(at):
+            local_at = timezone.make_aware(at, tz)
+        else:
+            local_at = timezone.localtime(at, tz)
+        local_date = local_at.date()
+        local_time = local_at.time()
+        return cls.objects.filter(
+            Q(start_date__lt=local_date)
+            | Q(start_date=local_date, start_time__lte=local_time),
+            Q(expiry_date__gt=local_date)
+            | Q(expiry_date=local_date, expiry_time__gt=local_time),
+            is_active=True,
+        )
 
     @property
     def is_current(self):

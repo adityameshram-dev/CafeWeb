@@ -334,3 +334,107 @@ class OfferExactDatetimeLifecycleTests(TestCase):
         )
         self.assertEqual(response.status_code, 400)
         self.assertIn("expiry_date", response.json())
+
+
+class OfferCurrentlyActiveQueryTests(TestCase):
+    def setUp(self):
+        from datetime import date, time
+
+        self.tz = timezone.get_current_timezone()
+        self.same_day_offer = Offer.objects.create(
+            name="Same Day Lunch",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value=Decimal("10.00"),
+            start_date=date(2026, 12, 31),
+            start_time=time(10, 0),
+            expiry_date=date(2026, 12, 31),
+            expiry_time=time(14, 0),
+            is_active=True,
+        )
+        self.multi_day_offer = Offer.objects.create(
+            name="Multi Day Festival",
+            discount_type=Offer.DiscountType.FIXED,
+            discount_value=Decimal("50.00"),
+            start_date=date(2026, 12, 20),
+            start_time=time(12, 0),
+            expiry_date=date(2026, 12, 22),
+            expiry_time=time(11, 0),
+            is_active=True,
+        )
+        self.inactive_offer = Offer.objects.create(
+            name="Inactive Same Day",
+            discount_type=Offer.DiscountType.FIXED,
+            discount_value=Decimal("25.00"),
+            start_date=date(2026, 12, 31),
+            start_time=time(9, 0),
+            expiry_date=date(2026, 12, 31),
+            expiry_time=time(18, 0),
+            is_active=False,
+        )
+
+    def _aware(self, year, month, day, hour, minute, second=0, microsecond=0):
+        from datetime import datetime
+
+        return timezone.make_aware(
+            datetime(year, month, day, hour, minute, second, microsecond),
+            self.tz,
+        )
+
+    def test_currently_active_qs_uses_single_sql_query(self):
+        at = self._aware(2026, 12, 31, 11, 0)
+        with self.assertNumQueries(1):
+            active = list(Offer.currently_active_qs(at=at))
+        self.assertEqual([offer.pk for offer in active], [self.same_day_offer.pk])
+
+    def test_same_day_boundaries(self):
+        cases = [
+            (self._aware(2026, 12, 31, 9, 59, 59, 999999), []),
+            (self._aware(2026, 12, 31, 10, 0), [self.same_day_offer.pk]),
+            (self._aware(2026, 12, 31, 13, 59, 59, 999999), [self.same_day_offer.pk]),
+            (self._aware(2026, 12, 31, 14, 0), []),
+        ]
+        for at, expected_pks in cases:
+            with self.subTest(at=at):
+                self.assertEqual(
+                    [offer.pk for offer in Offer.currently_active_qs(at=at)],
+                    expected_pks,
+                )
+
+    def test_multi_day_boundaries(self):
+        cases = [
+            (self._aware(2026, 12, 20, 11, 59, 59, 999999), []),
+            (self._aware(2026, 12, 20, 12, 0), [self.multi_day_offer.pk]),
+            # Middle date outside start_time..expiry_time window (11:00..12:00)
+            (self._aware(2026, 12, 21, 11, 30), [self.multi_day_offer.pk]),
+            (self._aware(2026, 12, 21, 0, 0), [self.multi_day_offer.pk]),
+            (self._aware(2026, 12, 22, 10, 59, 59, 999999), [self.multi_day_offer.pk]),
+            (self._aware(2026, 12, 22, 11, 0), []),
+        ]
+        for at, expected_pks in cases:
+            with self.subTest(at=at):
+                self.assertEqual(
+                    [offer.pk for offer in Offer.currently_active_qs(at=at)],
+                    expected_pks,
+                )
+
+    def test_inactive_offer_excluded_inside_window(self):
+        at = self._aware(2026, 12, 31, 12, 0)
+        active_pks = [offer.pk for offer in Offer.currently_active_qs(at=at)]
+        self.assertNotIn(self.inactive_offer.pk, active_pks)
+
+    def test_naive_and_utc_datetimes_use_current_timezone(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        # 10:00 naive -> treated as 10:00 Asia/Kolkata (active)
+        naive_at = datetime(2026, 12, 31, 10, 0)
+        self.assertEqual(
+            [offer.pk for offer in Offer.currently_active_qs(at=naive_at)],
+            [self.same_day_offer.pk],
+        )
+
+        # 05:00 UTC -> 10:30 Asia/Kolkata (active)
+        utc_at = datetime(2026, 12, 31, 5, 0, tzinfo=dt_timezone.utc)
+        self.assertEqual(
+            [offer.pk for offer in Offer.currently_active_qs(at=utc_at)],
+            [self.same_day_offer.pk],
+        )
