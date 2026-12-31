@@ -1745,7 +1745,7 @@ class Milestone7UITests(TestCase):
                 try:
                     resp_logo = self.client.get("/")
                     self.assertEqual(resp_logo.status_code, 200)
-                    self.assertContains(resp_logo, cafe.logo.url)
+                    self.assertContains(resp_logo, cafe.logo_thumb_url)
                 finally:
                     if cafe.logo:
                         cafe.logo.delete(save=True)
@@ -2482,6 +2482,279 @@ class CacheLayerTests(TestCase):
         self.assertEqual(public_resp.status_code, 200)
         self.assertEqual(public_resp.json()["name"], "DB Fresh Name")
         self.assertFalse(public_resp.json()["is_open"])
+
+
+class ImageOptimizationTests(TestCase):
+    def setUp(self):
+        import tempfile
+
+        self.media_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.media_dir.cleanup)
+        self.media_override = override_settings(MEDIA_ROOT=self.media_dir.name)
+        self.media_override.enable()
+        self.addCleanup(self.media_override.disable)
+
+        self.cafe = CafeSettings.load()
+        self.category = Category.objects.create(name="Drinks")
+
+    def _create_image_bytes(self, fmt, size, mode="RGB", color=(180, 90, 60)):
+        from io import BytesIO
+        import random
+        from PIL import Image
+
+        rng = random.Random(42)
+        img = Image.new(mode, size, color)
+        if mode == "RGB" and size[0] >= 200:
+            # Add deterministic texture so JPEG/WebP compression comparison is realistic
+            pixels = img.load()
+            for y in range(0, size[1], 8):
+                for x in range(0, size[0], 8):
+                    v = rng.randint(0, 255)
+                    for dy in range(min(8, size[1] - y)):
+                        for dx in range(min(8, size[0] - x)):
+                            pixels[x + dx, y + dy] = (v, (v * 2) % 255, (v * 3) % 255)
+        elif mode == "RGBA":
+            # Keep corners transparent to verify alpha preservation
+            pixels = img.load()
+            for y in range(size[1] // 4):
+                for x in range(size[0] // 4):
+                    pixels[x, y] = (0, 0, 0, 0)
+        buf = BytesIO()
+        save_kwargs = {"quality": 92} if fmt == "JPEG" else {}
+        img.save(buf, format=fmt, **save_kwargs)
+        return buf.getvalue()
+
+    def _url_to_path(self, url):
+        import os
+        from urllib.parse import unquote
+        from django.conf import settings
+
+        prefix = "/" + settings.MEDIA_URL.lstrip("/")
+        rel = unquote(url.removeprefix(prefix))
+        return os.path.join(self.media_dir.name, *rel.split("/"))
+
+    def test_ensure_webp_thumbnail_resizes_large_jpeg_and_shrinks_bytes(self):
+        import os
+        from django.core.files.base import ContentFile
+        from PIL import Image
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (1200, 1200), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Large Shake",
+            price="220",
+            image=ContentFile(data, name="large_shake.jpg"),
+        )
+
+        thumb_url = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertIn("/thumbs/", thumb_url)
+        self.assertTrue(thumb_url.endswith(".webp"))
+
+        thumb_path = self._url_to_path(thumb_url)
+        self.assertTrue(os.path.exists(thumb_path))
+        self.assertLess(os.path.getsize(thumb_path), os.path.getsize(item.image.path))
+        with Image.open(thumb_path) as thumb:
+            self.assertEqual(thumb.format, "WEBP")
+            self.assertLessEqual(thumb.width, 640)
+            self.assertLessEqual(thumb.height, 480)
+
+    def test_ensure_webp_thumbnail_preserves_alpha_for_rgba_png_and_webp(self):
+        from django.core.files.base import ContentFile
+        from PIL import Image
+        from core.images import ensure_webp_thumbnail
+
+        for ext, fmt in (("png", "PNG"), ("webp", "WEBP")):
+            with self.subTest(fmt=fmt):
+                data = self._create_image_bytes(
+                    fmt, (512, 512), mode="RGBA", color=(120, 60, 40, 255)
+                )
+                self.cafe.logo.save(f"logo_{ext}.{ext}", ContentFile(data), save=True)
+
+                thumb_url = ensure_webp_thumbnail(
+                    self.cafe.logo, max_size=(96, 96), quality=82, suffix="96"
+                )
+                thumb_path = self._url_to_path(thumb_url)
+                with Image.open(thumb_path) as thumb:
+                    self.assertEqual(thumb.format, "WEBP")
+                    self.assertLessEqual(thumb.width, 96)
+                    self.assertLessEqual(thumb.height, 96)
+                    self.assertIn("A", thumb.getbands())
+                    self.assertEqual(thumb.convert("RGBA").getpixel((0, 0))[3], 0)
+
+    def test_ensure_webp_thumbnail_handles_blank_missing_and_corrupt_files(self):
+        import os
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        blank_item = MenuItem.objects.create(
+            category=self.category, name="No Image", price="90"
+        )
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                blank_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            "",
+        )
+
+        # Missing file on disk
+        MenuItem.objects.filter(pk=blank_item.pk).update(image="menu/does-not-exist.jpg")
+        blank_item.refresh_from_db()
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                blank_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            blank_item.image.url,
+        )
+
+        # Corrupt / non-image bytes
+        corrupt_item = MenuItem.objects.create(
+            category=self.category,
+            name="Corrupt Image",
+            price="100",
+            image=ContentFile(b"not-a-valid-image", name="corrupt.jpg"),
+        )
+        self.assertTrue(os.path.exists(corrupt_item.image.path))
+        self.assertEqual(
+            ensure_webp_thumbnail(
+                corrupt_item.image, max_size=(640, 480), quality=80, suffix="card"
+            ),
+            corrupt_item.image.url,
+        )
+
+    def test_ensure_webp_thumbnail_unicode_filename_is_url_safe(self):
+        import os
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (800, 600), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Café Latte",
+            price="180",
+            image=ContentFile(data, name="Café_Latte.jpeg"),
+        )
+        thumb_url = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertIn("%C3%A9", thumb_url)
+        self.assertTrue(os.path.exists(self._url_to_path(thumb_url)))
+
+    def test_ensure_webp_thumbnail_skips_fresh_and_regenerates_when_stale(self):
+        import os
+        import time
+        from django.core.files.base import ContentFile
+        from core.images import ensure_webp_thumbnail
+
+        data = self._create_image_bytes("JPEG", (900, 900), mode="RGB")
+        item = MenuItem.objects.create(
+            category=self.category,
+            name="Cold Brew",
+            price="190",
+            image=ContentFile(data, name="cold_brew.jpg"),
+        )
+        url1 = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        thumb_path = self._url_to_path(url1)
+        mtime1 = os.stat(thumb_path).st_mtime_ns
+
+        # Second call with fresh thumbnail should not rewrite the file
+        url2 = ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertEqual(url1, url2)
+        self.assertEqual(os.stat(thumb_path).st_mtime_ns, mtime1)
+
+        # Bump source mtime into the future to force regeneration
+        future = time.time() + 10
+        os.utime(item.image.path, (future, future))
+        ensure_webp_thumbnail(
+            item.image, max_size=(640, 480), quality=80, suffix="card"
+        )
+        self.assertGreater(os.stat(thumb_path).st_mtime_ns, mtime1)
+
+    def test_model_properties_and_templates_use_thumbnails_and_img_attrs(self):
+        from django.core.files.base import ContentFile
+
+        logo_data = self._create_image_bytes(
+            "PNG", (300, 300), mode="RGBA", color=(100, 60, 30, 255)
+        )
+        self.cafe.logo.save("cafelogo.png", ContentFile(logo_data), save=True)
+
+        img_data = self._create_image_bytes("JPEG", (900, 600), mode="RGB")
+        items = []
+        for i in range(5):
+            items.append(
+                MenuItem.objects.create(
+                    category=self.category,
+                    name=f"Dish {i}",
+                    price="150",
+                    is_available=True,
+                    is_featured=True,
+                    image=ContentFile(img_data, name=f"dish_{i}.jpg"),
+                )
+            )
+
+        logo_url = self.cafe.logo_thumb_url
+        card_url = items[0].card_image_url
+        mini_url = items[0].thumb_image_url
+        self.assertIn("/thumbs/", logo_url)
+        self.assertIn("/thumbs/", card_url)
+        self.assertIn("/thumbs/", mini_url)
+
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertContains(home, f'src="{logo_url}"')
+        self.assertContains(home, 'width="34" height="34" decoding="async"')
+        self.assertContains(home, f'src="{card_url}"')
+        self.assertContains(home, 'width="304" height="210" decoding="async"')
+        self.assertContains(home, 'loading="eager" fetchpriority="high"')
+        self.assertContains(home, 'loading="lazy"')
+
+        menu = self.client.get("/menu/")
+        self.assertEqual(menu.status_code, 200)
+        self.assertContains(menu, f'src="{logo_url}"')
+        self.assertContains(menu, f'src="{card_url}"')
+        self.assertContains(menu, 'width="414" height="210" decoding="async"')
+        self.assertContains(menu, 'loading="eager" fetchpriority="high"')
+        self.assertContains(menu, 'loading="lazy"')
+
+        staff = User.objects.create_user(
+            username="imgstaff", password="StrongPass!2026", is_staff=True
+        )
+        self.client.force_login(staff)
+        dash_menu = self.client.get("/dashboard/menu/")
+        self.assertEqual(dash_menu.status_code, 200)
+        self.assertContains(dash_menu, f'src="{logo_url}"')
+        self.assertContains(dash_menu, f'src="{mini_url}"')
+        self.assertContains(dash_menu, 'width="48" height="48" loading="lazy" decoding="async"')
+
+    def test_optimize_media_command_is_idempotent(self):
+        from django.core.files.base import ContentFile
+
+        logo_data = self._create_image_bytes(
+            "PNG", (256, 256), mode="RGBA", color=(80, 40, 20, 255)
+        )
+        self.cafe.logo.save("cmd_logo.png", ContentFile(logo_data), save=True)
+        img_data = self._create_image_bytes("JPEG", (1000, 800), mode="RGB")
+        MenuItem.objects.create(
+            category=self.category,
+            name="Cmd Coffee",
+            price="140",
+            image=ContentFile(img_data, name="cmd_coffee.jpg"),
+        )
+
+        out1 = StringIO()
+        call_command("optimize_media", stdout=out1)
+        self.assertIn("Generated: 3", out1.getvalue())
+
+        out2 = StringIO()
+        call_command("optimize_media", stdout=out2)
+        self.assertIn("Generated: 0", out2.getvalue())
+        self.assertIn("Skipped (fresh): 3", out2.getvalue())
 
 
 

@@ -51,5 +51,37 @@ class MenuItem(models.Model):
         if self.price is not None and self.price < 0:
             raise ValidationError({"price": "Price cannot be negative."})
 
+    @property
+    def card_image_url(self) -> str:
+        from core.images import (
+            MENU_CARD_QUALITY,
+            MENU_CARD_SIZE,
+            MENU_CARD_SUFFIX,
+            ensure_webp_thumbnail,
+        )
+
+        return ensure_webp_thumbnail(
+            self.image,
+            max_size=MENU_CARD_SIZE,
+            quality=MENU_CARD_QUALITY,
+            suffix=MENU_CARD_SUFFIX,
+        )
+
+    @property
+    def thumb_image_url(self) -> str:
+        from core.images import (
+            MENU_THUMB_QUALITY,
+            MENU_THUMB_SIZE,
+            MENU_THUMB_SUFFIX,
+            ensure_webp_thumbnail,
+        )
+
+        return ensure_webp_thumbnail(
+            self.image,
+            max_size=MENU_THUMB_SIZE,
+            quality=MENU_THUMB_QUALITY,
+            suffix=MENU_THUMB_SUFFIX,
+        )
+
     def __str__(self):
         return self.name

@@ -51,7 +51,7 @@
       <div class="px-2 pb-3 mb-3 border-bottom border-secondary border-opacity-25">
         <a href="{% url 'dashboard' %}" class="text-decoration-none d-flex align-items-center gap-2">
           {% if cafe.logo %}
-          <img src="{{ cafe.logo.url }}" alt="{{ cafe.name|default:'Cafe' }} logo" class="cafe-logo-thumb">
+          <img src="{{ cafe.logo_thumb_url }}" alt="{{ cafe.name|default:'Cafe' }} logo" class="cafe-logo-thumb" width="34" height="34" decoding="async">
           {% endif %}
           <span class="brand-font fs-5 fw-bold text-white">{{ cafe.name|default:"Cafe" }}</span>
         </a>

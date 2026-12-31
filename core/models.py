@@ -65,6 +65,22 @@ class CafeSettings(models.Model):
     def safe_map_embed_url(self) -> str:
         return self.map_embed_url if is_safe_map_embed_url(self.map_embed_url) else ""
 
+    @property
+    def logo_thumb_url(self) -> str:
+        from .images import (
+            LOGO_THUMB_QUALITY,
+            LOGO_THUMB_SIZE,
+            LOGO_THUMB_SUFFIX,
+            ensure_webp_thumbnail,
+        )
+
+        return ensure_webp_thumbnail(
+            self.logo,
+            max_size=LOGO_THUMB_SIZE,
+            quality=LOGO_THUMB_QUALITY,
+            suffix=LOGO_THUMB_SUFFIX,
+        )
+
     @classmethod
     def load(cls):
         from .cache import get_cafe_settings
