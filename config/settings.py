@@ -39,11 +39,11 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = _env_bool("DJANGO_DEBUG", False)
+DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() == "true"
 
 ALLOWED_HOSTS = [
     host.strip()
-    for host in os.getenv("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost").split(",")
+    for host in os.getenv("DJANGO_ALLOWED_HOSTS", "").split(",")
     if host.strip()
 ]
 CSRF_TRUSTED_ORIGINS = [
@@ -129,7 +129,7 @@ def build_database_config(database_url: str) -> dict:
     }
 
 
-DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
+DATABASE_URL = os.environ.get("DATABASE_URL")
 
 DATABASES = build_database_config(DATABASE_URL)
 
