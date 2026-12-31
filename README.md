@@ -1,40 +1,22 @@
 # Cafe Website & Reservation System
 
-A modern cafe website built with **Django** that allows customers to explore the menu, book tables, and contact the cafe. It also includes a staff dashboard for managing reservations, menu items, offers, and inquiries.
+A modern, responsive cafe website and table reservation management system built with Django. Customers can explore the menu, discover special offers, reserve tables, and contact the cafe. Staff can manage reservations, menu items, announcements, and customer inquiries through a dedicated dashboard.
+
+## Live Demo
+
+**[Visit Live Website →](https://cafeweb-fhp8.onrender.com/)**
 
 ## Features
 
-### Customer Website
-- Home, About, Offers, and Announcements pages.
-- Browse menu items with category filters and search.
-- View prices, featured items, and availability.
-- Check table availability and make reservations.
-- Check booking status and cancel reservations.
-- Contact form for customer inquiries.
-- Responsive design for mobile and desktop.
-
-### Staff Dashboard
-- Secure staff login.
-- Dashboard with reservation and cafe statistics.
-- Manage menu categories and items.
-- Add, edit, and delete offers and announcements.
-- View, confirm, reject, and manage reservations.
-- Search and filter reservations.
-- Export reservations as CSV.
-- Manage customer inquiries.
-- Update cafe details, opening hours, and settings.
-
-### Email Notifications
-- Booking confirmation and status update emails.
-- Notifications for new and cancelled reservations.
-- Email alerts for customer inquiries.
-
-### REST API
-- Cafe settings and menu endpoints.
-- Offers and announcements endpoints.
-- Reservation availability and booking endpoints.
-- Reservation cancellation endpoint.
-- Staff-only management endpoints.
+- **Customer Website:** Home, About, Menu, Offers, and Announcements.
+- **Menu Management:** Browse menu items with category filters, search, pricing, and availability.
+- **Table Reservations:** Check availability, book tables, track booking status, and cancel reservations.
+- **Staff Dashboard:** Manage reservations, menu categories, menu items, offers, and announcements.
+- **Reservation Management:** Confirm, reject, search, filter, and export reservations.
+- **Customer Inquiries:** Receive and manage contact form submissions.
+- **Email Notifications:** Booking updates, cancellations, and inquiry notifications.
+- **REST API:** Endpoints for menu, cafe settings, offers, announcements, and reservations.
+- **Responsive Design:** Optimized for desktop and mobile devices.
 
 ## Tech Stack
 
@@ -43,95 +25,91 @@ A modern cafe website built with **Django** that allows customers to explore the
 | Python 3.13 | Backend language |
 | Django 5.2 | Web framework |
 | Django REST Framework | REST API |
-| SQLite | Local database |
+| SQLite | Development database |
 | PostgreSQL | Production database |
-| Bootstrap 5.3 | Frontend styling |
-| JavaScript | Interactive features |
-| WhiteNoise | Static file management |
-| Gunicorn | Production server |
+| Bootstrap 5.3 | Frontend framework |
+| JavaScript | Interactive functionality |
+| WhiteNoise | Static file serving |
+| Gunicorn | Production application server |
 
-## Project Setup
+## Getting Started
 
-### 1. Clone the Repository
+### Prerequisites
+
+- Python 3.13
+- Git
+- pip
+
+### Installation
+
+**1. Clone the repository**
 
 ```bash
-git clone <repository-url>
-cd <project-folder>
+git clone <your-repository-url>
+cd CafeWeb
 ```
 
-### 2. Create a Virtual Environment
+**2. Create and activate a virtual environment**
 
 ```bash
 python -m venv .venv
 ```
 
-Activate it:
+Windows PowerShell:
 
-**Windows:**
 ```powershell
 .\.venv\Scripts\Activate.ps1
 ```
 
-### 3. Install Dependencies
+**3. Install dependencies**
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Configure Environment Variables
-
-Copy the example environment file:
+**4. Configure environment variables**
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Update `.env` with your configuration, including a unique Django secret key.
+Update the `.env` file with your local configuration and a secure Django secret key.
 
-### 5. Apply Database Migrations
+**5. Apply database migrations**
 
 ```bash
 python manage.py migrate
 ```
 
-### 6. Load Sample Data (Optional)
+**6. (Optional) Load demo data**
 
 ```bash
 python manage.py seed_demo
 ```
 
-### 7. Create a Staff Account
+**7. Create a staff account**
 
 ```bash
 python manage.py createsuperuser
 ```
 
-### 8. Start the Development Server
+**8. Start the development server**
 
 ```bash
 python manage.py runserver
 ```
 
-## Application URLs
+Open `http://127.0.0.1:8000/` in your browser.
 
-| Page | URL |
-|---|---|
-| Customer Website | http://127.0.0.1:8000/ |
-| Menu | http://127.0.0.1:8000/menu/ |
-| Reservations | http://127.0.0.1:8000/reservation/ |
-| Staff Dashboard | http://127.0.0.1:8000/dashboard/ |
-| Django Admin | http://127.0.0.1:8000/admin/ |
-| API Health Check | http://127.0.0.1:8000/api/health/ |
+## Testing
 
-## Running Tests
-
-Run the test suite:
+Run the Django test suite:
 
 ```bash
 python manage.py test -v 2
 ```
 
-Run Django system checks:
+Run system checks:
 
 ```bash
 python manage.py check
@@ -143,7 +121,23 @@ Check for missing migrations:
 python manage.py makemigrations --check --dry-run
 ```
 
-## Database Support
+## Database
 
 - **Development:** SQLite
 - **Production:** PostgreSQL
+
+## Deployment
+
+The application is deployed on **Render**.
+
+Live URL: https://cafeweb-fhp8.onrender.com/
+
+Production deployment requires appropriate environment variables, database configuration, static file handling, and secure Django settings.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+---
+
+**Built with Django and Python.**
