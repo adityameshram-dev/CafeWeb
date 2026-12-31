@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.views import LoginView, redirect_to_login
-from django.core.paginator import Paginator
+from django.core.paginator import Page, Paginator
 from django.db import transaction
 from django.db.models import Count, ProtectedError, Q
 from django.http import HttpResponse, JsonResponse
@@ -20,6 +20,14 @@ from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .cache import (
+    get_active_announcements,
+    get_active_categories,
+    get_active_offers,
+    get_cafe_settings,
+    get_featured_menu_items,
+    get_menu_page_cached,
+)
 from .models import CafeSettings, ContactInquiry
 from .serializers import CafeSettingsSerializer
 from .throttling import rate_limit_post
@@ -111,17 +119,15 @@ def staff_only(view_func):
 
 
 def cafe_context():
-    return {"cafe": CafeSettings.load()}
+    return {"cafe": get_cafe_settings()}
 
 
 def home(request):
     context = cafe_context()
     context.update({
-        "featured_items": MenuItem.objects.select_related("category").filter(
-            is_available=True, is_featured=True, category__is_active=True
-        )[:8],
-        "offers": Offer.currently_active_qs()[:6],
-        "announcements": Announcement.currently_active_qs()[:5],
+        "featured_items": get_featured_menu_items(limit=8),
+        "offers": get_active_offers(limit=6),
+        "announcements": get_active_announcements(limit=5),
     })
     return render(request, "customer/home.html", context)
 
@@ -147,23 +153,33 @@ def menu(request):
     context = cafe_context()
     raw_category = request.GET.get("category")
     search_query = request.GET.get("q", "").strip()
-    categories = Category.objects.filter(is_active=True)
-    items = MenuItem.objects.select_related("category").filter(
-        is_available=True,
-        category__is_active=True,
-    )
+    categories = get_active_categories()
     active_category_id = None
     if raw_category:
         category_id = _parse_positive_int(raw_category)
         if category_id is not None:
-            items = items.filter(category_id=category_id)
             active_category_id = category_id
     if search_query:
+        items = MenuItem.objects.select_related("category").filter(
+            is_available=True,
+            category__is_active=True,
+        )
+        if active_category_id is not None:
+            items = items.filter(category_id=active_category_id)
         items = items.filter(
             Q(name__icontains=search_query) | Q(description__icontains=search_query)
         )
-    paginator = Paginator(items, 12)
-    page_obj = paginator.get_page(request.GET.get("page"))
+        paginator = Paginator(items, 12)
+        page_obj = paginator.get_page(request.GET.get("page"))
+    else:
+        page_data = get_menu_page_cached(
+            active_category_id,
+            request.GET.get("page"),
+            per_page=12,
+        )
+        paginator = Paginator([], page_data["per_page"])
+        paginator.__dict__["count"] = page_data["total_count"]
+        page_obj = Page(page_data["items"], page_data["page"], paginator)
     context.update({
         "categories": categories,
         "items": page_obj,
@@ -176,13 +192,13 @@ def menu(request):
 
 def offers(request):
     context = cafe_context()
-    context["offers"] = Offer.currently_active_qs()
+    context["offers"] = get_active_offers()
     return render(request, "customer/offers.html", context)
 
 
 def announcements(request):
     context = cafe_context()
-    context["announcements"] = Announcement.currently_active_qs()
+    context["announcements"] = get_active_announcements()
     return render(request, "customer/announcements.html", context)
 
 
@@ -772,7 +788,8 @@ def dashboard_inquiries(request):
 
 @staff_only
 def dashboard_settings(request):
-    cafe = CafeSettings.load()
+    # Always load directly from DB so edits see fresh state (post_save invalidates cache).
+    cafe = CafeSettings.objects.get_or_create(pk=1)[0]
     if request.method == "POST":
         form = CafeSettingsForm(request.POST, request.FILES, instance=cafe)
         if form.is_valid():
@@ -781,4 +798,4 @@ def dashboard_settings(request):
             return redirect("dashboard_settings")
     else:
         form = CafeSettingsForm(instance=cafe)
-    return render(request, "dashboard/settings.html", {**cafe_context(), "form": form})
+    return render(request, "dashboard/settings.html", {"cafe": cafe, "form": form})

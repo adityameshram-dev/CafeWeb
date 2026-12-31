@@ -4,6 +4,8 @@ from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAdminUser
 from rest_framework.response import Response
 
+from core.cache import get_active_offers
+
 from .models import Offer
 from .serializers import OfferSerializer
 
@@ -19,9 +21,12 @@ class PublicOfferViewSet(viewsets.ReadOnlyModelViewSet):
 
     @action(detail=False, methods=["get"])
     def active(self, request):
-        queryset = Offer.currently_active_qs()
+        if request.query_params.get("search") or request.query_params.get("ordering"):
+            queryset = self.filter_queryset(Offer.currently_active_qs())
+        else:
+            queryset = get_active_offers()
         page = self.paginate_queryset(queryset)
-        serializer = self.get_serializer(page or queryset, many=True)
+        serializer = self.get_serializer(page if page is not None else queryset, many=True)
         return self.get_paginated_response(serializer.data) if page is not None else Response(serializer.data)
 
     @action(detail=True, methods=["post"])

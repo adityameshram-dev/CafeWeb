@@ -1393,8 +1393,11 @@ class Milestone6SecurityTests(TestCase):
         self.assertIn("map_embed_url", serializer.errors)
 
     def test_contact_page_renders_safe_iframe_and_hides_unsafe_db_url(self):
+        from core.cache import invalidate_cafe_settings
+
         safe_url = "https://www.google.com/maps/embed?pb=abc"
         CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        invalidate_cafe_settings()
         resp = self.client.get("/contact/")
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, "<iframe")
@@ -1407,6 +1410,7 @@ class Milestone6SecurityTests(TestCase):
         self.assertContains(resp, 'rel="noopener noreferrer"')
 
         CafeSettings.objects.filter(pk=1).update(map_embed_url="https://evil.com/maps/embed")
+        invalidate_cafe_settings()
         resp_bad = self.client.get("/contact/")
         self.assertEqual(resp_bad.status_code, 200)
         self.assertNotContains(resp_bad, "<iframe")
@@ -1447,6 +1451,9 @@ class Milestone6SecurityTests(TestCase):
 
 class Milestone7UITests(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
         self.cafe = CafeSettings.load()
         self.staff = User.objects.create_user(
             username="m7staff",
@@ -1652,8 +1659,11 @@ class Milestone7UITests(TestCase):
         self.assertIn("site.css", html)
 
     def test_contact_map_iframe_security_attributes(self):
+        from core.cache import invalidate_cafe_settings
+
         safe_url = "https://www.google.com/maps/embed?pb=m7test"
         CafeSettings.objects.filter(pk=1).update(map_embed_url=safe_url)
+        invalidate_cafe_settings()
         resp = self.client.get("/contact/")
         self.assertEqual(resp.status_code, 200)
         self.assertContains(resp, f'src="{safe_url}"')
@@ -1990,9 +2000,9 @@ class DashboardQueryCountTests(TestCase):
             )
 
     def test_dashboard_query_count_and_context(self):
-        # 2 auth (session + user) + 1 CafeSettings + 1 Reservation aggregate
-        # + 1 MenuItem count + 1 Offer count + 1 ContactInquiry count + 1 today_reservations = 8
-        with self.assertNumQueries(8):
+        # 2 auth (session + user) + 0 CafeSettings (cached) + 1 Reservation aggregate
+        # + 1 MenuItem count + 1 Offer count + 1 ContactInquiry count + 1 today_reservations = 7
+        with self.assertNumQueries(7):
             resp = self.client.get("/dashboard/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.context["total_reservations"], 2)
@@ -2004,8 +2014,8 @@ class DashboardQueryCountTests(TestCase):
         self.assertEqual(len(resp.context["today_reservations"]), 1)
 
     def test_dashboard_inquiries_query_count_and_pagination_edge_cases(self):
-        # 2 auth + 1 CafeSettings + 1 conditional aggregate + 1 page query = 5
-        with self.assertNumQueries(5):
+        # 2 auth + 0 CafeSettings (cached) + 1 conditional aggregate + 1 page query = 4
+        with self.assertNumQueries(4):
             resp = self.client.get("/dashboard/inquiries/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.context["total_count"], 22)
@@ -2015,13 +2025,13 @@ class DashboardQueryCountTests(TestCase):
         self.assertEqual(resp.context["page_obj"].paginator.count, 22)
         self.assertEqual(len(resp.context["page_obj"].object_list), 20)
 
-        with self.assertNumQueries(5):
+        with self.assertNumQueries(4):
             open_resp = self.client.get("/dashboard/inquiries/?status=open")
         self.assertEqual(open_resp.status_code, 200)
         self.assertEqual(open_resp.context["page_obj"].paginator.count, 11)
         self.assertEqual(len(open_resp.context["page_obj"].object_list), 11)
 
-        with self.assertNumQueries(5):
+        with self.assertNumQueries(4):
             resolved_resp = self.client.get("/dashboard/inquiries/?status=resolved")
         self.assertEqual(resolved_resp.status_code, 200)
         self.assertEqual(resolved_resp.context["page_obj"].paginator.count, 11)
@@ -2047,8 +2057,8 @@ class DashboardQueryCountTests(TestCase):
                 is_available=True,
             )
 
-        # 2 auth + 1 CafeSettings + 1 Category list + 1 MenuItem count + 1 MenuItem page = 6
-        with self.assertNumQueries(6):
+        # 2 auth + 0 CafeSettings (cached) + 1 Category list + 1 MenuItem count + 1 MenuItem page = 5
+        with self.assertNumQueries(5):
             resp = self.client.get("/dashboard/menu/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(resp.context["page_obj"].object_list), 20)
@@ -2112,6 +2122,315 @@ class DashboardQueryCountTests(TestCase):
         self.assertContains(resp, 'width="48"')
         self.assertContains(resp, 'height="48"')
         self.assertContains(resp, 'decoding="async"')
+
+
+class CacheLayerTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.today = timezone.localdate()
+        self.tomorrow = self.today + timedelta(days=1)
+        now = timezone.now()
+        self.cafe = CafeSettings.load()
+        self.cafe.name = "Warm Roast"
+        self.cafe.opening_time = "09:00"
+        self.cafe.closing_time = "22:00"
+        self.cafe.is_open = True
+        self.cafe.reservation_duration_minutes = 90
+        self.cafe.save()
+
+        self.coffee = Category.objects.create(name="Coffee", is_active=True)
+        self.tea = Category.objects.create(name="Tea", is_active=True)
+        self.latte = MenuItem.objects.create(
+            category=self.coffee,
+            name="House Latte",
+            description="Velvety espresso",
+            price="160.00",
+            is_available=True,
+            is_featured=True,
+        )
+        self.chai = MenuItem.objects.create(
+            category=self.tea,
+            name="Masala Chai",
+            description="Spiced tea",
+            price="120.00",
+            is_available=True,
+            is_featured=False,
+        )
+        self.offer = Offer.objects.create(
+            name="Morning Special",
+            description="10% off mornings",
+            discount_type=Offer.DiscountType.PERCENTAGE,
+            discount_value="10.00",
+            start_date=self.today,
+            expiry_date=self.today + timedelta(days=5),
+            is_active=True,
+        )
+        self.announcement = Announcement.objects.create(
+            title="Live Jazz Friday",
+            message="Starts at 7 PM",
+            publish_at=now - timedelta(hours=1),
+            expiry_at=now + timedelta(days=3),
+            is_active=True,
+        )
+        self.table = CafeTable.objects.create(table_number="C1", capacity=4, is_active=True)
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_cache_module_keys_and_helpers(self):
+        from core.cache import (
+            CACHE_KEYS,
+            get_active_announcements,
+            get_active_categories,
+            get_active_offers,
+            get_cafe_settings,
+            get_featured_menu_items,
+            get_menu_page_cached,
+        )
+
+        self.assertIn("cafe_settings", CACHE_KEYS)
+        self.assertIn("active_categories", CACHE_KEYS)
+        self.assertIn("featured_menu_items", CACHE_KEYS)
+        self.assertIn("home_offers", CACHE_KEYS)
+        self.assertIn("home_announcements", CACHE_KEYS)
+        self.assertIn("menu_items_version", CACHE_KEYS)
+
+        self.assertEqual(get_cafe_settings().name, "Warm Roast")
+        self.assertEqual(len(get_active_categories()), 2)
+        self.assertEqual(len(get_featured_menu_items()), 1)
+        self.assertEqual(len(get_active_offers(limit=6)), 1)
+        self.assertEqual(len(get_active_announcements(limit=5)), 1)
+        page_data = get_menu_page_cached(None, 1, per_page=12)
+        self.assertEqual(len(page_data["items"]), 2)
+        self.assertEqual(page_data["total_count"], 2)
+
+    def test_second_home_get_uses_zero_db_queries(self):
+        first = self.client.get("/")
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "Warm Roast")
+        self.assertContains(first, "House Latte")
+        self.assertContains(first, "Morning Special")
+        self.assertContains(first, "Live Jazz Friday")
+
+        with self.assertNumQueries(0):
+            second = self.client.get("/")
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "Warm Roast")
+
+    def test_second_menu_get_uses_zero_db_queries(self):
+        first = self.client.get("/menu/")
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "House Latte")
+        self.assertContains(first, "Masala Chai")
+
+        with self.assertNumQueries(0):
+            second = self.client.get("/menu/")
+        self.assertEqual(second.status_code, 200)
+        self.assertContains(second, "House Latte")
+
+        # Category-filtered menu also hits 0 queries on second request
+        cat_url = f"/menu/?category={self.coffee.pk}"
+        self.assertEqual(self.client.get(cat_url).status_code, 200)
+        with self.assertNumQueries(0):
+            cat_second = self.client.get(cat_url)
+        self.assertEqual(cat_second.status_code, 200)
+        self.assertContains(cat_second, "House Latte")
+        self.assertNotContains(cat_second, "Masala Chai")
+
+    def test_secondary_pages_use_zero_queries_for_cached_cafe_settings(self):
+        # Warm CafeSettings cache once
+        self.assertEqual(self.client.get("/").status_code, 200)
+        for url in ("/about/", "/reservation/", "/booking-status/", "/contact/"):
+            with self.subTest(url=url):
+                with self.assertNumQueries(0):
+                    resp = self.client.get(url)
+                self.assertEqual(resp.status_code, 200)
+
+    def test_cafe_settings_save_invalidates_cache_and_availability(self):
+        # Warm cache
+        home1 = self.client.get("/")
+        self.assertContains(home1, "Warm Roast")
+        avail_url = f"/api/reservations/availability/?date={self.tomorrow.isoformat()}&time=10:00&guests=2"
+        self.assertEqual(self.client.get(avail_url).status_code, 200)
+
+        # Update opening_time & name -> invalidates immediately
+        self.cafe.name = "Midnight Brew"
+        self.cafe.opening_time = "12:00"
+        self.cafe.save()
+
+        home2 = self.client.get("/")
+        self.assertContains(home2, "Midnight Brew")
+        avail2 = self.client.get(avail_url)
+        self.assertEqual(avail2.status_code, 400)
+        self.assertEqual(avail2.json()["code"], "outside_hours")
+
+        # Close cafe -> immediately blocks availability
+        self.cafe.is_open = False
+        self.cafe.save()
+        avail3 = self.client.get(avail_url)
+        self.assertEqual(avail3.status_code, 400)
+        self.assertEqual(avail3.json()["code"], "closed")
+
+    def test_category_menuitem_offer_announcement_signals_invalidate_cache(self):
+        # Warm home and menu caches
+        self.client.get("/")
+        self.client.get("/menu/")
+
+        # MenuItem save invalidates featured + menu page
+        self.latte.name = "Signature Vanilla Latte"
+        self.latte.save()
+        self.assertContains(self.client.get("/"), "Signature Vanilla Latte")
+        self.assertContains(self.client.get("/menu/"), "Signature Vanilla Latte")
+
+        # MenuItem delete invalidates
+        self.latte.delete()
+        self.assertNotContains(self.client.get("/"), "Signature Vanilla Latte")
+        self.assertNotContains(self.client.get("/menu/"), "Signature Vanilla Latte")
+
+        # Category save (deactivate) invalidates categories + menu page
+        self.tea.is_active = False
+        self.tea.save()
+        menu_after_cat = self.client.get("/menu/")
+        self.assertNotContains(menu_after_cat, "Masala Chai")
+        self.assertNotContains(menu_after_cat, f"?category={self.tea.pk}")
+
+        # Category delete invalidates
+        extra_cat = Category.objects.create(name="Pastries", is_active=True)
+        self.assertContains(self.client.get("/menu/"), "Pastries")
+        extra_cat.delete()
+        self.assertNotContains(self.client.get("/menu/"), "Pastries")
+
+        # Offer save & delete invalidates home offers
+        self.offer.name = "Weekend Deal"
+        self.offer.save()
+        self.assertContains(self.client.get("/"), "Weekend Deal")
+        self.offer.delete()
+        self.assertNotContains(self.client.get("/"), "Weekend Deal")
+
+        # Announcement save & delete invalidates home announcements
+        self.announcement.title = "Acoustic Sunday"
+        self.announcement.save()
+        self.assertContains(self.client.get("/"), "Acoustic Sunday")
+        self.announcement.delete()
+        self.assertNotContains(self.client.get("/"), "Acoustic Sunday")
+
+    def test_availability_never_cached_reflects_new_reservation_immediately(self):
+        avail_url = f"/api/reservations/availability/?date={self.tomorrow.isoformat()}&time=12:00&guests=2"
+        first = self.client.get(avail_url)
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(len(first.json()["tables"]), 1)
+
+        Reservation.objects.create(
+            table=self.table,
+            customer_name="Blocker",
+            email="blocker@example.com",
+            phone="9876543210",
+            booking_date=self.tomorrow,
+            booking_time="12:00",
+            end_time="13:30",
+            number_of_guests=2,
+            status=Reservation.Status.CONFIRMED,
+        )
+
+        # Must execute DB availability query and immediately reflect booked table
+        with self.assertNumQueries(1):
+            second = self.client.get(avail_url)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["tables"], [])
+
+    def test_execute_menu_import_invalidates_menu_cache_after_commit(self):
+        from menu.csv_import import execute_menu_import
+
+        # Warm menu cache
+        initial_menu = self.client.get("/menu/")
+        self.assertNotContains(initial_menu, "CSV Flat White")
+
+        raw_rows = [
+            {
+                "row_number": 2,
+                "name": "CSV Flat White",
+                "description": "Imported microfoam",
+                "category": "Coffee",
+                "price": "190.00",
+                "is_available": "true",
+                "is_featured": "true",
+            }
+        ]
+        with self.captureOnCommitCallbacks(execute=True):
+            result = execute_menu_import(raw_rows)
+        self.assertEqual(result["created"], 1)
+
+        self.assertContains(self.client.get("/menu/"), "CSV Flat White")
+        self.assertContains(self.client.get("/"), "CSV Flat White")
+
+    def test_menu_search_bypasses_page_cache(self):
+        # Warm unfiltered menu cache
+        self.assertContains(self.client.get("/menu/"), "House Latte")
+
+        # Update via QuerySet.update() (bypasses post_save) to prove search hits DB directly
+        MenuItem.objects.filter(pk=self.latte.pk).update(name="Fresh Roasted Latte")
+        search_resp = self.client.get("/menu/?q=Fresh")
+        self.assertEqual(search_resp.status_code, 200)
+        self.assertContains(search_resp, "Fresh Roasted Latte")
+        self.assertNotContains(search_resp, "Masala Chai")
+
+    def test_offers_page_not_truncated_by_home_offer_limit(self):
+        for i in range(8):
+            Offer.objects.create(
+                name=f"Extra Offer {i}",
+                description="Promo",
+                discount_type=Offer.DiscountType.FIXED,
+                discount_value="20.00",
+                start_date=self.today,
+                expiry_date=self.today + timedelta(days=5),
+                is_active=True,
+            )
+        home_resp = self.client.get("/")
+        self.assertEqual(len(home_resp.context["offers"]), 6)
+
+        offers_resp = self.client.get("/offers/")
+        self.assertEqual(len(offers_resp.context["offers"]), 9)
+
+    def test_menu_page_normalization_and_nonexistent_category(self):
+        from django.core.cache import cache
+
+        out_of_range = self.client.get("/menu/?page=999")
+        self.assertEqual(out_of_range.status_code, 200)
+        self.assertEqual(out_of_range.context["page_obj"].number, 1)
+
+        invalid_page = self.client.get("/menu/?page=abc")
+        self.assertEqual(invalid_page.status_code, 200)
+        self.assertEqual(invalid_page.context["page_obj"].number, 1)
+
+        # Ensure arbitrary page=999 didn't create a separate cache key
+        keys = list(getattr(cache, "_cache", {}).keys())
+        self.assertFalse(any(":999:" in str(k) for k in keys))
+
+        missing_cat = self.client.get("/menu/?category=999999")
+        self.assertEqual(missing_cat.status_code, 200)
+        self.assertEqual(len(missing_cat.context["page_obj"].object_list), 0)
+
+    def test_get_cafe_settings_returns_typed_times_on_fresh_singleton(self):
+        from datetime import time as dt_time
+
+        from django.core.cache import cache
+
+        from core.cache import get_cafe_settings
+
+        CafeSettings.objects.all().delete()
+        cache.clear()
+        fresh = get_cafe_settings()
+        self.assertIsInstance(fresh.opening_time, dt_time)
+        self.assertIsInstance(fresh.closing_time, dt_time)
+        # Cached copy also keeps proper Python time types
+        cached = get_cafe_settings()
+        self.assertIsInstance(cached.opening_time, dt_time)
+        self.assertIsInstance(cached.closing_time, dt_time)
+
 
 
 

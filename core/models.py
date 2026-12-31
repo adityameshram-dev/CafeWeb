@@ -67,7 +67,9 @@ class CafeSettings(models.Model):
 
     @classmethod
     def load(cls):
-        return cls.objects.get_or_create(pk=1)[0]
+        from .cache import get_cafe_settings
+
+        return get_cafe_settings()
 
     def __str__(self):
         return self.name
