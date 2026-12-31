@@ -1,7 +1,7 @@
 from io import StringIO
 
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.contrib.auth.models import User
 from django.utils import timezone
 from datetime import timedelta
@@ -1911,4 +1911,27 @@ class FinalReviewRegressionTests(TestCase):
         model_admin = admin.site._registry[CafeSettings]
         all_fields = [f for _, opts in model_admin.fieldsets for f in opts["fields"]]
         self.assertIn("cancellation_cutoff_hours", all_fields)
+
+
+class DatabaseSettingsTests(SimpleTestCase):
+    def test_postgres_disables_server_side_cursors(self):
+        import os
+        from unittest import mock
+        from config.settings import build_database_config
+
+        env = {"DJANGO_SECRET_KEY": "test-key", "DATABASE_URL": "postgresql://u:p@localhost:5432/db"}
+        with mock.patch.dict(os.environ, env, clear=False):
+            parsed = build_database_config(env["DATABASE_URL"])
+        self.assertTrue(parsed["default"]["DISABLE_SERVER_SIDE_CURSORS"])
+        self.assertTrue(parsed["default"]["CONN_HEALTH_CHECKS"])
+
+    def test_conn_health_checks_can_be_disabled_via_env(self):
+        import os
+        from unittest import mock
+        from config.settings import build_database_config
+
+        with mock.patch.dict(os.environ, {"DJANGO_DB_CONN_HEALTH_CHECKS": "False"}, clear=False):
+            parsed = build_database_config("postgresql://u:p@localhost:5432/db")
+        self.assertFalse(parsed["default"]["CONN_HEALTH_CHECKS"])
+
 
