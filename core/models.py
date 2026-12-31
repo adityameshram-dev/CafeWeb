@@ -67,19 +67,18 @@ class CafeSettings(models.Model):
 
     @property
     def logo_thumb_url(self) -> str:
-        from .images import (
-            LOGO_THUMB_QUALITY,
-            LOGO_THUMB_SIZE,
-            LOGO_THUMB_SUFFIX,
-            ensure_webp_thumbnail,
-        )
+        if not self.logo or not self.logo.name:
+            return ""
 
-        return ensure_webp_thumbnail(
-            self.logo,
-            max_size=LOGO_THUMB_SIZE,
-            quality=LOGO_THUMB_QUALITY,
-            suffix=LOGO_THUMB_SUFFIX,
-        )
+        from django.conf import settings
+        from urllib.parse import quote
+
+        base_url = getattr(settings, "SUPABASE_STORAGE_BASE_URL", "").rstrip("/")
+        if not base_url:
+            return self.logo.url
+
+        image_path = quote(self.logo.name.lstrip("/"), safe="/")
+        return f"{base_url}/{image_path}"
 
     @classmethod
     def load(cls):
